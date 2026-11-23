@@ -238,6 +238,19 @@ Decrypt 为 0。射频汇总计数无法确定帧地址或是否为 EAPOL。失�
 历史空口对照中，一次成功和五次失败的 STA 关联请求正文逐字节相同，
 包括 RSN、HT、VHT 与 vendor IE。失败样本中的 ADDBA 响应正文也出现在
 成功样本中。关联请求内容和这类 ADDBA 响应无法区分这组成功与失败。
+进一步解码五次历史失败的控制帧，AP 都发出了 TID 5、SSN 0 的 BAR，
+Redmi 都立即回应了同一 TID、SSN 的空 Block Ack 位图。历史成功样本在
+同样的 BAR/Block Ack 交换后才收到 TID 5、序号 0 的 EAPOL M1。sta64
+重启成功的独立空口样本也在 BAR 后看到了 Redmi 的 Block Ack 和 AP 的 M1。
+因此这五次失败不能归因于 Redmi 未回复初始 BAR。
+
+另一次对照先让 Redmi 离开测试 AP，保持 supplicant 为 DISCONNECTED，等
+工作站独立监听就绪才允许回到原节点。首次关联和随后的重连均抓到完整
+M1–M4，未复现 reason 15。
+
+真机 IPQ5018、QCN6122 都报告 `WLAN.HK.2.7.0.1-01744`。Q6/M3 文件逐项
+匹配 sta64 的构建产物，两份 `board-2.bin` 匹配 Redmi AX3000 的板级数据，
+两份 128 KiB 校准文件匹配设备 `0:ART` 对应偏移的原始内容。
 原始记录在本机构建目录
 `wireless-sta64/diag-4c-20261123.uTrq7D/`。
 
