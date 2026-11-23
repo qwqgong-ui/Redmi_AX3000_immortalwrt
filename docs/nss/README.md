@@ -131,8 +131,8 @@ NSS 5 GHz `rx_deliverd=0`、`reo_reaped=0`，RX 缓冲区已补充（`rx_desc_in
 握手有时成功但拿不到 DHCP。连续三次开机（两次 NSS、一次 `nss_offload=0` 主机模式）均复现，
 monitor vdev 有无不影响。同一 QCN6122 上临时开放 AP（hostapd，ch149）时，接入客户端 TID 0
 处理 38 帧且空队列计数不变，说明芯片与 REO 正常，缺陷限于 STA vdev 的 peer/vdev 配置路径。
-另一类失败（D2）是重连时 CCE 路由的 EAPOL M1 进入 WBM（`wbm_src_reo` +4）后未送达，导致
-reason 15；待 D1 修复后再查。证据在 `verified-sta57dbg/boot4-nullq/`。`assoc-probe` 已增加
+另一类失败（D2）是重连时的 WPA 四次握手超时，reason 15。当时的 `wbm_src_reo` 增量曾提示
+CCE 路由可能有关，但这个汇总计数无法确认具体帧。证据在 `verified-sta57dbg/boot4-nullq/`。`assoc-probe` 已增加
 `settle` 快照（空队列增量与 TID 0 处理数），并修正跨午夜按文件名轮转误删新文件的问题。
 
 **sta58dbg（fw_trace 跟踪）。** 新增默认关闭的 `ath11k.fw_trace`，记录 QCN6122 的 WMI 命令
@@ -215,6 +215,25 @@ REO 的 `duplicate_16bit` 都是 0。早先“TID 0 只 +3”的测量只看了 
 完成四次握手，所以拿不到失败时的错误码。此前在 sta62 上连续 15 次 reason 15，都发生在 `wifi` 全量重载切换上联之后；
 用户自己切到 3A 后立即可用。数据在 `verified-sta62/reconnect-probe/`。D2 的触发条件仍不明确，在能复现之前不改代码。
 当前真机：NSS 模式，上联 3A（192.168.15.26），外网 ping 10/10。
+
+**sta64 的 D2 复现（2026-11-23）。** 同信道测试 AP 与 Redmi 双端记录的六次握手均完成。
+测试 AP 发出的 M1 可以在内核关联通知前 37–63 毫秒经 NSS 普通 RX 回调到达。回到原
+`f4:2a:7d:ab:24:4c` 时，NSS VDEV UP 获得 ACK，约 3.07 秒后 reason 15。首次失败窗口内
+普通 RX、REO reaped 和 WBM REO 计数没有增加，RXDMA Decrypt 增加 1。随后在仍然失败时
+删除、重加 CCE 规则，两次均超时，VDEV 的累计普通和 EAPOL RX 计数保持不动。
+清空 PMKSA 或重建 5 GHz VDEV 后仍失败。
+
+故障随后跨重启复现。关闭 NSS、保留以太网解封装和硬件加密时，原节点同样反复 reason 15，
+该次启动的 5 GHz RXDMA Decrypt 累计为 31。再以原配置启动 NSS 时仍失败，但同阶段
+Decrypt 为 0。射频汇总计数无法确定帧地址或是否为 EAPOL。失败期间，工作站并行
+监听只收到信标。另一次以主机 RAW 接收和软件加密启动，Decrypt 为 0，
+同一故障仍复现。在 QCN6122 自身的 RAW monitor 中，能看到认证与关联、ADDBA、BAR、
+以及随后的 reason 15。该次捕获的 12 帧里没有发往 STA 的数据帧。此 monitor 共用
+故障射频，单凭缺帧无法确认上游是否发送了 M1。换用临时 STA 地址也重复超时。
+恢复原配置后，Redmi 在专用监听开始前恢复。随后工作站以独立监听模式捕获了两次
+完整 M1–M4，Redmi 的 RX/TX 追踪一致。独立监听仍缺少同时记录到的失败样本。
+原始记录在本机构建目录
+`wireless-sta64/diag-4c-20261123.uTrq7D/`。
 
 ## sta63（2026-11-15 刷入，当前真机）：TX 速率与重试统计（QSDK 358）
 
