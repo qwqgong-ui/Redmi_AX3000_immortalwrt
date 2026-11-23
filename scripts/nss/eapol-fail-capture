@@ -6,6 +6,7 @@ DIR=${1:-/root}
 MAX=5
 PHY=/sys/kernel/debug/ath11k/ahb-b00a040.wifi
 WIFILI=/sys/kernel/debug/qca-nss-drv/stats/wifili
+TRACE_SUPPRESSED=/sys/module/ath11k/parameters/nss_relay_trace_suppressed
 
 umask 077
 mkdir -p "$DIR" || exit 1
@@ -23,7 +24,15 @@ before=$scratch/associated
 
 snapshot_rx() {
 	printf 'uptime %s\n' "$(cut -d' ' -f1 /proc/uptime)"
+	printf 'ifindex %s\n' "$(cat /sys/class/net/phy1-sta0/ifindex 2>/dev/null || true)"
 	iw dev phy1-sta0 link
+	if [ -r "$PHY/mac0/monitor_stats" ]; then
+		printf '\n## NSS VDEV RX\n'
+		awk '/^nss_vdev:|^nss_rx_trace_sample:/ { print }' "$PHY/mac0/monitor_stats"
+	fi
+	if [ -r "$TRACE_SUPPRESSED" ]; then
+		printf 'eapol_trace_suppressed %s\n' "$(cat "$TRACE_SUPPRESSED")"
+	fi
 	if [ -r "$PHY/soc_dp_stats" ]; then
 		printf '\n## ath11k RX\n'
 		sed -n '/^SOC RX STATS:/,/^SOC TX STATS:/p' "$PHY/soc_dp_stats"
