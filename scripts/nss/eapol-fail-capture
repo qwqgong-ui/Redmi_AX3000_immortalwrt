@@ -1,16 +1,65 @@
 #!/bin/sh
-# Keep the kernel and syslog context of an uplink 4-way handshake failure.
+# Save 5 GHz RX counters at association and at WPA handshake timeout.
 # Install as /usr/sbin/eapol-fail-capture with a procd service; pair it with
-# `uci set nss-wifi.main.relay_trace=1` so ath11k logs every EAPOL stage.
-DIR=/root
+# `uci set nss-wifi.main.relay_trace=1` to include the ath11k EAPOL stages.
+DIR=${1:-/root}
 MAX=5
+PHY=/sys/kernel/debug/ath11k/ahb-b00a040.wifi
+WIFILI=/sys/kernel/debug/qca-nss-drv/stats/wifili
 
-logread -f -e "reason=15" | while read -r line; do
-	[ "$(ls $DIR/eapol-fail-*.dmesg 2>/dev/null | wc -l)" -ge "$MAX" ] && continue
-	sleep 4
-	ts=$(date +%Y%m%d-%H%M%S)
-	{ echo "$line"; dmesg; } > "$DIR/eapol-fail-$ts.dmesg"
-	logread | tail -n 300 > "$DIR/eapol-fail-$ts.logread"
-	sync
-	logger -t eapol-fail "saved $DIR/eapol-fail-$ts.*"
-done
+umask 077
+mkdir -p "$DIR" || exit 1
+scratch=$(mktemp -d /tmp/eapol-capture.XXXXXX) || exit 1
+log_pid=
+cleanup() {
+	[ -n "$log_pid" ] && kill "$log_pid" 2>/dev/null
+	rm -rf "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+boot_id=$(cut -c1-8 /proc/sys/kernel/random/boot_id)
+before=$scratch/associated
+: > "$before"
+
+snapshot_rx() {
+	printf 'uptime %s\n' "$(cut -d' ' -f1 /proc/uptime)"
+	iw dev phy1-sta0 link
+	if [ -r "$PHY/soc_dp_stats" ]; then
+		printf '\n## ath11k RX\n'
+		sed -n '/^SOC RX STATS:/,/^SOC TX STATS:/p' "$PHY/soc_dp_stats"
+	fi
+	if [ -r "$WIFILI" ]; then
+		printf '\n## QCN6122 NSS RX\n'
+		awk '
+			/ATTACH [0-9]+:/ { qcn6122 = /QCN6122/ }
+			qcn6122 && /ATTACH|rx_deliverd|reo_reaped|wbm_src|rx_inv_peer/ { print }
+		' "$WIFILI"
+	fi
+}
+
+mkfifo "$scratch/events" || exit 1
+logread -f -e 'phy1-sta0:' > "$scratch/events" &
+log_pid=$!
+while IFS= read -r line; do
+	case "$line" in
+		*"phy1-sta0: associated")
+			{ printf '%s\n' "$line"; snapshot_rx; } > "$before"
+			;;
+		*"phy1-sta0: deauthenticated from "*" (Reason: 15=4WAY_HANDSHAKE_TIMEOUT)")
+			set -- "$DIR"/eapol-fail-*.dmesg
+			[ "$#" -ge "$MAX" ] && [ -f "$1" ] && continue
+			uptime=$(cut -d' ' -f1 /proc/uptime)
+			base="$DIR/eapol-fail-$boot_id-$uptime"
+			{
+				printf '## association\n'
+				cat "$before"
+				printf '\n## timeout\n%s\n' "$line"
+				snapshot_rx
+			} > "$base.rx"
+			: > "$before"
+			{ printf '%s\n' "$line"; dmesg; } > "$base.dmesg"
+			logread | tail -n 300 > "$base.logread"
+			logger -t eapol-fail "saved $base.*"
+			;;
+	esac
+done < "$scratch/events"
