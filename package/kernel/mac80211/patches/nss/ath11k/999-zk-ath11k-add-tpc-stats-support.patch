@@ -1,0 +1,589 @@
+From: Redmi AX3000 NSS integration
+Subject: [PATCH] ath11k: add TPC transmit power table stats debugfs
+
+Port QSDK 196 TPC stats (WMI_PDEV_GET_TPC_STATS_CMDID /
+WMI_PDEV_GET_TPC_STATS_EVENTID) with race-free request arming before WMI
+submission and TLV length bounds checking before buffer copies. Exposes
+`tpc_stats` under each radio's mac0 debugfs to inspect exact per-BW,
+per-MCS, and per-chain firmware TX power limits in 0.25 dBm steps.
+
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -1000,6 +1000,10 @@ struct ath11k {
+ 	bool ps_timekeeper_enable;
+ 	s8 max_allowed_tx_power;
+ 	struct ath11k_rx_buf_id rx_buf_id;
++	struct wmi_tpc_stats_event *tpc_stats;
++	struct completion tpc_complete;
++	bool tpc_request;
++	u8 tpc_stats_type;
+ };
+ 
+ struct ath11k_band_cap {
+--- a/drivers/net/wireless/ath/ath11k/wmi.h
++++ b/drivers/net/wireless/ath/ath11k/wmi.h
+@@ -663,6 +663,8 @@ enum wmi_tlv_event_id {
+ 	WMI_PDEV_RAP_INFO_EVENTID,
+ 	WMI_CHAN_RF_CHARACTERIZATION_INFO_EVENTID,
+ 	WMI_SERVICE_READY_EXT2_EVENTID,
++	WMI_PDEV_MULTIPLE_VDEV_RESTART_RESP_EVENTID,
++	WMI_PDEV_GET_TPC_STATS_EVENTID,
+ 	WMI_VDEV_START_RESP_EVENTID = WMI_TLV_CMD(WMI_GRP_VDEV),
+ 	WMI_VDEV_STOPPED_EVENTID,
+ 	WMI_VDEV_INSTALL_KEY_COMPLETE_EVENTID,
+@@ -1144,6 +1146,7 @@ enum wmi_tlv_tag {
+ 	WMI_TAG_ARRAY_BYTE,
+ 	WMI_TAG_ARRAY_STRUCT,
+ 	WMI_TAG_ARRAY_FIXED_STRUCT,
++	WMI_TAG_ARRAY_INT16,
+ 	WMI_TAG_LAST_ARRAY_ENUM = 31,
+ 	WMI_TAG_SERVICE_READY_EVENT,
+ 	WMI_TAG_HAL_REG_CAPABILITIES,
+@@ -1899,6 +1902,12 @@ enum wmi_tlv_tag {
+ 	WMI_TAG_REGULATORY_RULE_EXT_STRUCT = 0x3A9,
+ 	WMI_TAG_REG_CHAN_LIST_CC_EXT_EVENT,
+ 	/* TODO add all the missing cmds */
++	WMI_TAG_TPC_STATS_GET_CMD = 0x38B,
++	WMI_TAG_TPC_STATS_EVENT_FIXED_PARAM,
++	WMI_TAG_TPC_STATS_CONFIG_EVENT,
++	WMI_TAG_TPC_STATS_REG_PWR_ALLOWED,
++	WMI_TAG_TPC_STATS_RATES_ARRAY,
++	WMI_TAG_TPC_STATS_CTL_PWR_TABLE_EVENT,
+ 	WMI_TAG_QOS_NULL_FRAME_TX_SEND = 0x3A6,
+ 	WMI_TAG_QOS_NULL_FRAME_TX_STATUS,
+ 	WMI_TAG_MAX
+@@ -5895,6 +5895,103 @@ struct wmi_pdev_obss_pd_bitmap_cmd {
+ 	u32 bitmap[2];
+ } __packed;
+ 
++#define WMI_TPC_REG_PWR_ALLOWED		BIT(2)
++#define WMI_TPC_RATES_ARRAY1		BIT(3)
++#define WMI_TPC_RATES_ARRAY2		BIT(4)
++#define WMI_TPC_CTL_PWR_ARRAY		BIT(6)
++#define WMI_TPC_CTL_PWR_160ARRAY	BIT(7)
++#define WMI_TPC_CONFIG_PARAM		0x1
++#define ATH11K_TPC_RATE_ARRAY_MU	GENMASK(15, 8)
++#define ATH11K_TPC_RATE_ARRAY_SU	GENMASK(7, 0)
++#define TPC_STATS_REG_PWR_ALLOWED_TYPE	0
++
++struct wmi_tpc_stats_cmd {
++	u32 tlv_header;
++	u32 pdev_id;
++	u32 param;
++} __packed;
++
++struct wmi_tpc_stats_event_fixed_param {
++	u32 pdev_id;
++	u32 end_of_event;
++	u32 event_count;
++} __packed;
++
++struct wmi_tpc_configs {
++	u32 reg_domain;
++	u32 chan_freq;
++	u32 phy_mode;
++	u32 twice_antenna_reduction;
++	u32 twice_max_reg_power;
++	s32 twice_antenna_gain;
++	u32 power_limit;
++	u32 rate_max;
++	u32 num_tx_chain;
++	u32 ctl;
++	u32 flags;
++} __packed;
++
++struct wmi_max_reg_power_allowed {
++	u32 reg_power_type;
++	u32 reg_array_len;
++	u32 d1;
++	u32 d2;
++	u32 d3;
++	u32 d4;
++	s16 *reg_pwr_array;
++} __packed;
++
++struct wmi_tpc_rates_array {
++	u32 rate_array_type;
++	u32 rate_array_len;
++	s16 *rate_array;
++} __packed;
++
++struct wmi_tpc_ctl_pwr_table {
++	u32 ctl_array_type;
++	u32 ctl_array_len;
++	u32 end_of_ctl_pwr;
++	u32 ctl_pwr_count;
++	u32 d1;
++	u32 d2;
++	u32 d3;
++	u32 d4;
++	s8 *ctl_pwr_table;
++} __packed;
++
++struct wmi_tpc_stats_event {
++	u32 pdev_id;
++	u32 event_count;
++	u32 end_of_event;
++	u32 tlvs_rcvd;
++	struct wmi_max_reg_power_allowed max_reg_allowed_power;
++	struct wmi_tpc_rates_array rates_array1;
++	struct wmi_tpc_rates_array rates_array2;
++	struct wmi_tpc_configs tpc_config;
++	struct wmi_tpc_ctl_pwr_table ctl_array;
++	struct wmi_tpc_ctl_pwr_table ctl_160array;
++};
++
++enum ath11k_wmi_tpc_stats_events {
++	ATH11K_TPC_STATS_CONFIG_REG_PWR_EVENT,
++	ATH11K_TPC_STATS_RATES_EVENT1,
++	ATH11K_TPC_STATS_RATES_EVENT2,
++	ATH11K_TPC_STATS_CTL_TABLE_EVENT,
++};
++
++enum ath11k_wmi_tpc_stats_rates_array {
++	ATH11K_TPC_STATS_RATES_ARRAY1,
++	ATH11K_TPC_STATS_RATES_ARRAY2,
++};
++
++enum ath11k_wmi_tpc_stats_ctl_array {
++	ATH11K_TPC_STATS_CTL_ARRAY,
++	ATH11K_TPC_STATS_CTL_160ARRAY,
++};
++
++int ath11k_wmi_pdev_get_tpc_table_cmdid(struct ath11k *ar);
++void ath11k_wmi_free_tpc_stats_mem(struct ath11k *ar);
++
+ #define ATH11K_BSS_COLOR_COLLISION_SCAN_PERIOD_MS		200
+ #define ATH11K_OBSS_COLOR_COLLISION_DETECTION_DISABLE		0
+ #define ATH11K_OBSS_COLOR_COLLISION_DETECTION			1
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -95,6 +95,10 @@ static const struct wmi_tlv_policy wmi_tlv_policies[] = {
+ 		= { .min_len = 0 },
+ 	[WMI_TAG_ARRAY_UINT32]
+ 		= { .min_len = 0 },
++	[WMI_TAG_ARRAY_STRUCT]
++		= { .min_len = 0 },
++	[WMI_TAG_ARRAY_INT16]
++		= { .min_len = 0 },
+ 	[WMI_TAG_SERVICE_READY_EVENT]
+ 		= { .min_len = sizeof(struct wmi_service_ready_event) },
+ 	[WMI_TAG_SERVICE_READY_EXT_EVENT]
+@@ -166,6 +170,8 @@ static const struct wmi_tlv_policy wmi_tlv_policies[] = {
+ 		.min_len = sizeof(struct wmi_pdev_csa_switch_ev) },
+ 	[WMI_TAG_WDS_ADDR_EVENT] = {
+ 		.min_len = sizeof(struct wmi_wds_addr_event) },
++	[WMI_TAG_TPC_STATS_EVENT_FIXED_PARAM] = {
++		.min_len = sizeof(struct wmi_tpc_stats_event_fixed_param) },
+ };
+ 
+ #define PRIMAP(_hw_mode_) \
+@@ -9195,6 +9201,250 @@ static void ath11k_wmi_gtk_offload_status_event(struct ath11k_base *ab,
+ 	kfree(tb);
+ }
+ 
++void ath11k_wmi_free_tpc_stats_mem(struct ath11k *ar)
++{
++	struct wmi_tpc_stats_event *tpc_stats = ar->tpc_stats;
++
++	lockdep_assert_held(&ar->data_lock);
++	if (tpc_stats) {
++		kfree(tpc_stats->max_reg_allowed_power.reg_pwr_array);
++		kfree(tpc_stats->rates_array1.rate_array);
++		kfree(tpc_stats->rates_array2.rate_array);
++		kfree(tpc_stats->ctl_array.ctl_pwr_table);
++		kfree(tpc_stats->ctl_160array.ctl_pwr_table);
++		kfree(tpc_stats);
++		ar->tpc_stats = NULL;
++	}
++}
++
++static int ath11k_wmi_tpc_stats_subtlv_parser(struct ath11k_base *ab,
++					      u16 tag, u16 len,
++					      const void *ptr, void *data)
++{
++	struct wmi_tpc_stats_event *tpc_stats = data;
++
++	if (!tpc_stats)
++		return -EINVAL;
++
++	switch (tag) {
++	case WMI_TAG_TPC_STATS_CONFIG_EVENT:
++		if (len < sizeof(struct wmi_tpc_configs))
++			return -EINVAL;
++		memcpy(&tpc_stats->tpc_config, ptr, sizeof(struct wmi_tpc_configs));
++		break;
++	case WMI_TAG_TPC_STATS_REG_PWR_ALLOWED: {
++		const struct wmi_max_reg_power_allowed *ev = ptr;
++
++		if (len < offsetof(struct wmi_max_reg_power_allowed, reg_pwr_array))
++			return -EINVAL;
++		if (ev->reg_power_type != TPC_STATS_REG_PWR_ALLOWED_TYPE)
++			break;
++		memcpy(&tpc_stats->max_reg_allowed_power, ev,
++		       offsetof(struct wmi_max_reg_power_allowed, reg_pwr_array));
++		kfree(tpc_stats->max_reg_allowed_power.reg_pwr_array);
++		tpc_stats->max_reg_allowed_power.reg_pwr_array =
++			kzalloc(ev->reg_array_len, GFP_ATOMIC);
++		if (!tpc_stats->max_reg_allowed_power.reg_pwr_array)
++			return -ENOMEM;
++		tpc_stats->tlvs_rcvd |= WMI_TPC_REG_PWR_ALLOWED;
++		break;
++	}
++	case WMI_TAG_TPC_STATS_RATES_ARRAY: {
++		const struct wmi_tpc_rates_array *ev = ptr;
++		struct wmi_tpc_rates_array *dst;
++		u32 flag;
++
++		if (len < offsetof(struct wmi_tpc_rates_array, rate_array))
++			return -EINVAL;
++		if (ev->rate_array_type == ATH11K_TPC_STATS_RATES_ARRAY1) {
++			dst = &tpc_stats->rates_array1;
++			flag = WMI_TPC_RATES_ARRAY1;
++		} else if (ev->rate_array_type == ATH11K_TPC_STATS_RATES_ARRAY2) {
++			dst = &tpc_stats->rates_array2;
++			flag = WMI_TPC_RATES_ARRAY2;
++		} else {
++			break;
++		}
++		memcpy(dst, ev, offsetof(struct wmi_tpc_rates_array, rate_array));
++		kfree(dst->rate_array);
++		dst->rate_array = kzalloc(ev->rate_array_len, GFP_ATOMIC);
++		if (!dst->rate_array)
++			return -ENOMEM;
++		tpc_stats->tlvs_rcvd |= flag;
++		break;
++	}
++	case WMI_TAG_TPC_STATS_CTL_PWR_TABLE_EVENT: {
++		const struct wmi_tpc_ctl_pwr_table *ev = ptr;
++		struct wmi_tpc_ctl_pwr_table *dst;
++		u32 flag;
++
++		if (len < offsetof(struct wmi_tpc_ctl_pwr_table, ctl_pwr_table))
++			return -EINVAL;
++		if (ev->ctl_array_type == ATH11K_TPC_STATS_CTL_ARRAY) {
++			dst = &tpc_stats->ctl_array;
++			flag = WMI_TPC_CTL_PWR_ARRAY;
++		} else if (ev->ctl_array_type == ATH11K_TPC_STATS_CTL_160ARRAY) {
++			dst = &tpc_stats->ctl_160array;
++			flag = WMI_TPC_CTL_PWR_160ARRAY;
++		} else {
++			break;
++		}
++		memcpy(dst, ev, offsetof(struct wmi_tpc_ctl_pwr_table, ctl_pwr_table));
++		kfree(dst->ctl_pwr_table);
++		dst->ctl_pwr_table = kzalloc(ev->ctl_array_len, GFP_ATOMIC);
++		if (!dst->ctl_pwr_table)
++			return -ENOMEM;
++		tpc_stats->tlvs_rcvd |= flag;
++		break;
++	}
++	default:
++		break;
++	}
++	return 0;
++}
++
++static int ath11k_wmi_tpc_stats_event_parser(struct ath11k_base *ab,
++					     u16 tag, u16 len,
++					     const void *ptr, void *data)
++{
++	struct wmi_tpc_stats_event *tpc_stats = data;
++
++	switch (tag) {
++	case WMI_TAG_TPC_STATS_EVENT_FIXED_PARAM:
++		break;
++	case WMI_TAG_ARRAY_STRUCT:
++		if (!len)
++			return 0;
++		return ath11k_wmi_tlv_iter(ab, ptr, len,
++					   ath11k_wmi_tpc_stats_subtlv_parser,
++					   tpc_stats);
++	case WMI_TAG_ARRAY_INT16:
++		if (!len)
++			return 0;
++		if (tpc_stats->event_count == ATH11K_TPC_STATS_CONFIG_REG_PWR_EVENT &&
++		    (tpc_stats->tlvs_rcvd & WMI_TPC_REG_PWR_ALLOWED) &&
++		    tpc_stats->max_reg_allowed_power.reg_pwr_array &&
++		    tpc_stats->max_reg_allowed_power.reg_array_len <= len) {
++			memcpy(tpc_stats->max_reg_allowed_power.reg_pwr_array, ptr,
++			       tpc_stats->max_reg_allowed_power.reg_array_len);
++		} else if (tpc_stats->event_count == ATH11K_TPC_STATS_RATES_EVENT1 &&
++			   (tpc_stats->tlvs_rcvd & WMI_TPC_RATES_ARRAY1) &&
++			   tpc_stats->rates_array1.rate_array &&
++			   tpc_stats->rates_array1.rate_array_len <= len) {
++			memcpy(tpc_stats->rates_array1.rate_array, ptr,
++			       tpc_stats->rates_array1.rate_array_len);
++		} else if (tpc_stats->event_count == ATH11K_TPC_STATS_RATES_EVENT2 &&
++			   (tpc_stats->tlvs_rcvd & WMI_TPC_RATES_ARRAY2) &&
++			   tpc_stats->rates_array2.rate_array &&
++			   tpc_stats->rates_array2.rate_array_len <= len) {
++			memcpy(tpc_stats->rates_array2.rate_array, ptr,
++			       tpc_stats->rates_array2.rate_array_len);
++		}
++		break;
++	case WMI_TAG_ARRAY_BYTE: {
++		const u8 *src = ptr;
++		u32 off = 0;
++
++		if (!len || tpc_stats->event_count != ATH11K_TPC_STATS_CTL_TABLE_EVENT)
++			return 0;
++		if ((tpc_stats->tlvs_rcvd & WMI_TPC_CTL_PWR_ARRAY) &&
++		    tpc_stats->ctl_array.ctl_pwr_table &&
++		    tpc_stats->ctl_array.ctl_array_len <= len) {
++			memcpy(tpc_stats->ctl_array.ctl_pwr_table, src,
++			       tpc_stats->ctl_array.ctl_array_len);
++			off = tpc_stats->ctl_array.ctl_array_len;
++		}
++		if ((tpc_stats->tlvs_rcvd & WMI_TPC_CTL_PWR_160ARRAY) &&
++		    tpc_stats->ctl_160array.ctl_pwr_table &&
++		    off + tpc_stats->ctl_160array.ctl_array_len <= len) {
++			memcpy(tpc_stats->ctl_160array.ctl_pwr_table, src + off,
++			       tpc_stats->ctl_160array.ctl_array_len);
++		}
++		break;
++	}
++	default:
++		break;
++	}
++	return 0;
++}
++
++static void ath11k_process_tpc_stats(struct ath11k_base *ab,
++				     struct sk_buff *skb)
++{
++	const struct wmi_tlv *tlv;
++	const struct wmi_tpc_stats_event_fixed_param *fixed_param;
++	struct ath11k *ar;
++	struct wmi_tpc_stats_event *tpc_stats;
++	int ret;
++
++	if (skb->len < sizeof(*tlv) + sizeof(*fixed_param))
++		return;
++	tlv = (const struct wmi_tlv *)skb->data;
++	if (FIELD_GET(WMI_TLV_TAG, tlv->header) != WMI_TAG_TPC_STATS_EVENT_FIXED_PARAM)
++		return;
++	fixed_param = (const struct wmi_tpc_stats_event_fixed_param *)(skb->data + sizeof(*tlv));
++
++	rcu_read_lock();
++	ar = ath11k_mac_get_ar_by_pdev_id(ab, fixed_param->pdev_id);
++	if (!ar) {
++		rcu_read_unlock();
++		return;
++	}
++
++	spin_lock_bh(&ar->data_lock);
++	if (!ar->tpc_request) {
++		ath11k_wmi_free_tpc_stats_mem(ar);
++		spin_unlock_bh(&ar->data_lock);
++		rcu_read_unlock();
++		return;
++	}
++	if (fixed_param->event_count == 0) {
++		ath11k_wmi_free_tpc_stats_mem(ar);
++		ar->tpc_stats = kzalloc(sizeof(*ar->tpc_stats), GFP_ATOMIC);
++	}
++	tpc_stats = ar->tpc_stats;
++	if (!tpc_stats) {
++		spin_unlock_bh(&ar->data_lock);
++		rcu_read_unlock();
++		return;
++	}
++	tpc_stats->pdev_id = fixed_param->pdev_id;
++	tpc_stats->event_count = fixed_param->event_count;
++	tpc_stats->end_of_event = fixed_param->end_of_event;
++	ret = ath11k_wmi_tlv_iter(ab, skb->data, skb->len,
++				  ath11k_wmi_tpc_stats_event_parser,
++				  tpc_stats);
++	if (ret)
++		ath11k_wmi_free_tpc_stats_mem(ar);
++	else if (tpc_stats->end_of_event)
++		complete(&ar->tpc_complete);
++	spin_unlock_bh(&ar->data_lock);
++	rcu_read_unlock();
++}
++
++int ath11k_wmi_pdev_get_tpc_table_cmdid(struct ath11k *ar)
++{
++	struct ath11k_pdev_wmi *wmi = ar->wmi;
++	struct wmi_tpc_stats_cmd *cmd;
++	struct sk_buff *skb;
++	int ret;
++
++	skb = ath11k_wmi_alloc_skb(wmi->wmi_ab, sizeof(*cmd));
++	if (!skb)
++		return -ENOMEM;
++	cmd = (struct wmi_tpc_stats_cmd *)skb->data;
++	cmd->tlv_header = FIELD_PREP(WMI_TLV_TAG, WMI_TAG_TPC_STATS_GET_CMD) |
++			  FIELD_PREP(WMI_TLV_LEN, sizeof(*cmd) - TLV_HDR_SIZE);
++	cmd->pdev_id = ar->pdev->pdev_id;
++	cmd->param = WMI_TPC_CONFIG_PARAM;
++	ret = ath11k_wmi_cmd_send(wmi, skb, WMI_PDEV_GET_TPC_STATS_CMDID);
++	if (ret) {
++		ath11k_warn(ar->ab, "failed to submit WMI_PDEV_GET_TPC_STATS_CMDID: %d\n", ret);
++		dev_kfree_skb(skb);
++	}
++	return ret;
++}
++
+ static void ath11k_wmi_tlv_op_rx(struct ath11k_base *ab, struct sk_buff *skb)
+ {
+ 	struct wmi_cmd_hdr *cmd_hdr;
+@@ -9238,6 +9488,9 @@ static void ath11k_wmi_tlv_op_rx(struct ath11k_base *ab, struct sk_buff *skb)
+ 	case WMI_GTK_OFFLOAD_STATUS_EVENTID:
+ 		ath11k_wmi_gtk_offload_status_event(ab, skb);
+ 		break;
++	case WMI_PDEV_GET_TPC_STATS_EVENTID:
++		ath11k_process_tpc_stats(ab, skb);
++		break;
+ 	case WMI_P2P_NOA_EVENTID:
+ 		ath11k_wmi_p2p_noa_event(ab, skb);
+ 		break;
+--- a/drivers/net/wireless/ath/ath11k/debugfs.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs.c
+@@ -2440,6 +2440,135 @@ static const struct file_operations fops_wmi_rf_tune = {
+ 	.llseek = default_llseek,
+ };
+ 
++static int ath11k_tpc_stats_open(struct inode *inode, struct file *file)
++{
++	struct ath11k *ar = inode->i_private;
++	struct wmi_tpc_stats_event *tpc;
++	char *buf;
++	int ret, len = 0;
++	unsigned long time_left;
++	const size_t size = 16384;
++	u32 i, n;
++
++	mutex_lock(&ar->conf_mutex);
++	if (ar->state != ATH11K_STATE_ON && ar->state != ATH11K_STATE_RESTARTED) {
++		mutex_unlock(&ar->conf_mutex);
++		return -ENETDOWN;
++	}
++
++	buf = kzalloc(size, GFP_KERNEL);
++	if (!buf) {
++		mutex_unlock(&ar->conf_mutex);
++		return -ENOMEM;
++	}
++
++	reinit_completion(&ar->tpc_complete);
++	spin_lock_bh(&ar->data_lock);
++	ath11k_wmi_free_tpc_stats_mem(ar);
++	ar->tpc_request = true;
++	spin_unlock_bh(&ar->data_lock);
++
++	ret = ath11k_wmi_pdev_get_tpc_table_cmdid(ar);
++	if (ret) {
++		spin_lock_bh(&ar->data_lock);
++		ar->tpc_request = false;
++		ath11k_wmi_free_tpc_stats_mem(ar);
++		spin_unlock_bh(&ar->data_lock);
++		mutex_unlock(&ar->conf_mutex);
++		kfree(buf);
++		return ret;
++	}
++
++	time_left = wait_for_completion_timeout(&ar->tpc_complete, 5 * HZ);
++	spin_lock_bh(&ar->data_lock);
++	ar->tpc_request = false;
++	tpc = ar->tpc_stats;
++	if (!time_left || !tpc) {
++		ath11k_wmi_free_tpc_stats_mem(ar);
++		spin_unlock_bh(&ar->data_lock);
++		mutex_unlock(&ar->conf_mutex);
++		kfree(buf);
++		return -ETIMEDOUT;
++	}
++
++	len += scnprintf(buf + len, size - len,
++			 "=== TPC CONFIG (0.25 dBm steps) ===\n"
++			 "reg_domain: 0x%x  chan_freq: %u MHz  phy_mode: %u\n"
++			 "power_limit: %u (%u.%02u dBm)  max_reg_pwr: %u (%u.%02u dBm)\n"
++			 "ant_gain: %d  ant_reduction: %u  num_tx_chain: %u  rate_max: %u  tlvs: 0x%x\n",
++			 tpc->tpc_config.reg_domain, tpc->tpc_config.chan_freq,
++			 tpc->tpc_config.phy_mode,
++			 tpc->tpc_config.power_limit,
++			 tpc->tpc_config.power_limit / 4, (tpc->tpc_config.power_limit % 4) * 25,
++			 tpc->tpc_config.twice_max_reg_power,
++			 tpc->tpc_config.twice_max_reg_power / 4, (tpc->tpc_config.twice_max_reg_power % 4) * 25,
++			 tpc->tpc_config.twice_antenna_gain,
++			 tpc->tpc_config.twice_antenna_reduction,
++			 tpc->tpc_config.num_tx_chain, tpc->tpc_config.rate_max,
++			 tpc->tlvs_rcvd);
++
++	if ((tpc->tlvs_rcvd & WMI_TPC_REG_PWR_ALLOWED) && tpc->max_reg_allowed_power.reg_pwr_array) {
++		n = tpc->max_reg_allowed_power.reg_array_len / sizeof(s16);
++		len += scnprintf(buf + len, size - len, "reg_pwr_allowed(0.25dBm):");
++		for (i = 0; i < n && i < 16; i++)
++			len += scnprintf(buf + len, size - len, " [%u]=%d",
++					 i, tpc->max_reg_allowed_power.reg_pwr_array[i]);
++		len += scnprintf(buf + len, size - len, "\n");
++	}
++	if ((tpc->tlvs_rcvd & WMI_TPC_CTL_PWR_ARRAY) && tpc->ctl_array.ctl_pwr_table) {
++		len += scnprintf(buf + len, size - len,
++				 "ctl_array(d1=%u d2=%u d3=%u d4=%u len=%u):",
++				 tpc->ctl_array.d1, tpc->ctl_array.d2,
++				 tpc->ctl_array.d3, tpc->ctl_array.d4,
++				 tpc->ctl_array.ctl_array_len);
++		for (i = 0; i < tpc->ctl_array.ctl_array_len && i < 80; i++)
++			len += scnprintf(buf + len, size - len, " %d",
++					 tpc->ctl_array.ctl_pwr_table[i]);
++		len += scnprintf(buf + len, size - len, "\n");
++	}
++	if ((tpc->tlvs_rcvd & WMI_TPC_RATES_ARRAY1) && tpc->rates_array1.rate_array) {
++		n = tpc->rates_array1.rate_array_len / sizeof(s16);
++		len += scnprintf(buf + len, size - len,
++				 "rates_array1_su(0.25dBm, count=%u):", n);
++		for (i = 0; i < n && i < 200; i++) {
++			if (!(i % 12))
++				len += scnprintf(buf + len, size - len, "\n  [%3u]:", i);
++			len += scnprintf(buf + len, size - len, " %3d",
++					 (s8)FIELD_GET(ATH11K_TPC_RATE_ARRAY_SU,
++						       tpc->rates_array1.rate_array[i]));
++		}
++		len += scnprintf(buf + len, size - len, "\n");
++	}
++
++	ath11k_wmi_free_tpc_stats_mem(ar);
++	spin_unlock_bh(&ar->data_lock);
++	mutex_unlock(&ar->conf_mutex);
++	file->private_data = buf;
++	return 0;
++}
++
++static int ath11k_tpc_stats_release(struct inode *inode, struct file *file)
++{
++	kfree(file->private_data);
++	return 0;
++}
++
++static ssize_t ath11k_tpc_stats_read(struct file *file, char __user *user_buf,
++				     size_t count, loff_t *ppos)
++{
++	const char *buf = file->private_data;
++
++	return simple_read_from_buffer(user_buf, count, ppos, buf, strlen(buf));
++}
++
++static const struct file_operations fops_tpc_stats = {
++	.open = ath11k_tpc_stats_open,
++	.release = ath11k_tpc_stats_release,
++	.read = ath11k_tpc_stats_read,
++	.owner = THIS_MODULE,
++	.llseek = default_llseek,
++};
++
+ int ath11k_debugfs_register(struct ath11k *ar)
+ {
+ 	struct ath11k_base *ab = ar->ab;
+@@ -2478,6 +2599,9 @@ int ath11k_debugfs_register(struct ath11k *ar)
+ #endif
+ 	debugfs_create_file("wmi_rf_tune", 0600,
+ 			    ar->debug.debugfs_pdev, ar, &fops_wmi_rf_tune);
++	init_completion(&ar->tpc_complete);
++	debugfs_create_file("tpc_stats", 0400,
++			    ar->debug.debugfs_pdev, ar, &fops_tpc_stats);
+ 	debugfs_create_file("monitor_metadata", 0400,
+ 			    ar->debug.debugfs_pdev, ar, &fops_mon_metadata);
+ 	debugfs_create_file("pktlog_filter", 0644,

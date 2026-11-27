@@ -1,0 +1,204 @@
+From: Redmi AX3000 NSS integration
+Subject: [PATCH] ath11k: add per-peer TX rate table and NSS-compatible EWMA PER
+
+Port QSDK 372 (per-peer TX rate table) with bounds checking and compact
+non-zero output, plus QSDK 325 (50-packet EWMA PER) driven from HTT PPDU
+completion stats so PER works accurately in both NSS offload and host
+modes. Exposes per-station debugfs `sta_per` (read stats, write 1 to
+reset).
+
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -573,6 +573,7 @@ struct ath11k_htt_data_stats {
+ 	u64 gi[ATH11K_COUNTER_TYPE_MAX][ATH11K_GI_NUM];
+ 	u64 transmit_type[ATH11K_COUNTER_TYPE_MAX][HAL_RX_RECEPTION_TYPE_MAX];
+ 	u64 ru_loc[ATH11K_COUNTER_TYPE_MAX][HAL_RX_RU_ALLOC_TYPE_MAX];
++	u64 rate_table[ATH11K_COUNTER_TYPE_MAX][576];
+ };
+ 
+ struct ath11k_htt_tx_stats {
+@@ -597,6 +598,7 @@ struct ath11k_per_ppdu_tx_stats {
+ };
+ 
+ DECLARE_EWMA(avg_rssi, 10, 8)
++DECLARE_EWMA(sta_per, 8, 16)
+ 
+ struct ath11k_sta {
+ 	struct ath11k_vif *arvif;
+@@ -616,6 +618,11 @@ struct ath11k_sta {
+ 	u64 rx_duration;
+ 	u64 tx_duration;
+ 	u32 ppdu_tx_retries;
++	struct ewma_sta_per per;
++	u64 per_total_fail_pkts;
++	u64 per_total_succ_pkts;
++	u32 per_win_fail_pkts;
++	u32 per_win_succ_pkts;
+ 	u8 rssi_comb;
+ 	struct ewma_avg_rssi avg_rssi;
+ 	s8 rssi_beacon;
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -2252,6 +2252,27 @@ ath11k_update_per_peer_tx_stats(struct ath11k *ar,
+ 	    usr_stats->cmpltn_cmn.mpdu_tried > usr_stats->cmpltn_cmn.mpdu_success)
+ 		arsta->ppdu_tx_retries += usr_stats->cmpltn_cmn.mpdu_tried -
+ 					  usr_stats->cmpltn_cmn.mpdu_success;
++#ifdef __KERNEL__
++	if ((usr_stats->tlv_flags & BIT(HTT_PPDU_STATS_TAG_USR_COMPLTN_COMMON)) &&
++	    !usr_stats->delay_ba) {
++		u32 tried = usr_stats->cmpltn_cmn.mpdu_tried;
++		u32 ok = usr_stats->cmpltn_cmn.mpdu_success;
++		u32 fail = tried > ok ? (tried - ok) : 0;
++		u32 total;
++
++		arsta->per_total_succ_pkts += ok;
++		arsta->per_total_fail_pkts += fail;
++		arsta->per_win_succ_pkts += ok;
++		arsta->per_win_fail_pkts += fail;
++		total = arsta->per_win_succ_pkts + arsta->per_win_fail_pkts;
++		if (total >= 50) {
++			ewma_sta_per_add(&arsta->per,
++					 (arsta->per_win_fail_pkts * 100) / total);
++			arsta->per_win_succ_pkts = 0;
++			arsta->per_win_fail_pkts = 0;
++		}
++	}
++#endif
+ 
+ 	/* PPDU stats reported for mgmt packet doesn't have valid tx bytes.
+ 	 * So skip peer stats update for mgmt packets.
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -10841,6 +10841,9 @@ static int ath11k_mac_station_add(struct ath11k *ar,
+ 		}
+ 	}
+ 
++#ifdef __KERNEL__
++	ewma_sta_per_init(&arsta->per);
++#endif
+ 	ewma_avg_rssi_init(&arsta->avg_rssi);
+ 	return 0;
+ 
+--- a/drivers/net/wireless/ath/ath11k/debugfs_sta.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs_sta.c
+@@ -49,7 +49,7 @@ void ath11k_debugfs_sta_add_tx_stats(struct ath11k_sta *arsta,
+ {
+ 	struct rate_info *txrate = &arsta->txrate;
+ 	struct ath11k_htt_tx_stats *tx_stats;
+-	int gi, mcs, bw, nss, ru_type, ppdu_type;
++	int gi, mcs, bw, nss, ru_type, ppdu_type, idx;
+ 
+ 	if (!arsta->tx_stats)
+ 		return;
+@@ -59,6 +59,7 @@ void ath11k_debugfs_sta_add_tx_stats(struct ath11k_sta *arsta,
+ 	mcs = txrate->mcs;
+ 	bw = ath11k_mac_mac80211_bw_to_ath11k_bw(txrate->bw);
+ 	nss = txrate->nss - 1;
++	idx = mcs * 12 + 144 * nss + bw * 3 + (gi < 3 ? gi : 0);
+ 
+ #define STATS_OP_FMT(name) tx_stats->stats[ATH11K_STATS_TYPE_##name]
+ 
+@@ -161,6 +162,17 @@ void ath11k_debugfs_sta_add_tx_stats(struct ath11k_sta *arsta,
+ 	STATS_OP_FMT(RETRY).nss[1][nss] += peer_stats->retry_pkts;
+ 	STATS_OP_FMT(RETRY).gi[1][gi] += peer_stats->retry_pkts;
+ 
++	if ((txrate->flags & (RATE_INFO_FLAGS_MCS | RATE_INFO_FLAGS_VHT_MCS |
++			      RATE_INFO_FLAGS_HE_MCS)) &&
++	    idx >= 0 && idx < 576) {
++		STATS_OP_FMT(SUCC).rate_table[0][idx] += peer_stats->succ_bytes;
++		STATS_OP_FMT(SUCC).rate_table[1][idx] += peer_stats->succ_pkts;
++		STATS_OP_FMT(FAIL).rate_table[0][idx] += peer_stats->failed_bytes;
++		STATS_OP_FMT(FAIL).rate_table[1][idx] += peer_stats->failed_pkts;
++		STATS_OP_FMT(RETRY).rate_table[0][idx] += peer_stats->retry_bytes;
++		STATS_OP_FMT(RETRY).rate_table[1][idx] += peer_stats->retry_pkts;
++	}
++
+ 	tx_stats->tx_duration += peer_stats->duration;
+ 
+ 	tx_stats->ru_start = peer_stats->ru_start;
+@@ -294,6 +304,13 @@ static ssize_t ath11k_dbg_sta_dump_tx_stats(struct file *file,
+ 				len += scnprintf(buf + len, size - len, "%llu ",
+ 						 stats->legacy[j][i]);
+ 
++			len += scnprintf(buf + len, size - len,
++					 "\nRate table (non-zero idx:val) %s:", str[j]);
++			for (i = 0; i < 576; i++)
++				if (stats->rate_table[j][i])
++					len += scnprintf(buf + len, size - len, " %d:%llu",
++							 i, stats->rate_table[j][i]);
++			len += scnprintf(buf + len, size - len, "\n");
+ 			len += scnprintf(buf + len, size - len, "\n ru %s: \n", str[j]);
+ 			len += scnprintf(buf + len, size - len,
+ 					 "\tru 26: %llu\n", stats->ru_loc[j][0]);
+@@ -1124,6 +1141,65 @@ static const struct file_operations fops_total_ps_duration = {
+ 	.llseek = default_llseek,
+ };
+ 
++static ssize_t ath11k_dbg_sta_read_per(struct file *file, char __user *user_buf,
++				       size_t count, loff_t *ppos)
++{
++	struct ieee80211_sta *sta = file->private_data;
++	struct ath11k_sta *arsta = ath11k_sta_to_arsta(sta);
++	struct ath11k *ar = arsta->arvif->ar;
++	char buf[160];
++	int len;
++
++	mutex_lock(&ar->conf_mutex);
++	spin_lock_bh(&ar->ab->base_lock);
++	len = scnprintf(buf, sizeof(buf),
++			"fail_pkts    : %llu\n"
++			"succ_pkts    : %llu\n"
++			"PER_ewma_pct : %lu\n"
++			"ppdu_retries : %u\n",
++			arsta->per_total_fail_pkts,
++			arsta->per_total_succ_pkts,
++			ewma_sta_per_read(&arsta->per),
++			arsta->ppdu_tx_retries);
++	spin_unlock_bh(&ar->ab->base_lock);
++	mutex_unlock(&ar->conf_mutex);
++
++	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
++}
++
++static ssize_t ath11k_dbg_sta_write_per(struct file *file,
++					const char __user *user_buf,
++					size_t count, loff_t *ppos)
++{
++	struct ieee80211_sta *sta = file->private_data;
++	struct ath11k_sta *arsta = ath11k_sta_to_arsta(sta);
++	struct ath11k *ar = arsta->arvif->ar;
++	u8 val;
++
++	if (kstrtou8_from_user(user_buf, count, 0, &val) || val != 1)
++		return -EINVAL;
++
++	mutex_lock(&ar->conf_mutex);
++	spin_lock_bh(&ar->ab->base_lock);
++	arsta->per_total_fail_pkts = 0;
++	arsta->per_total_succ_pkts = 0;
++	arsta->per_win_fail_pkts = 0;
++	arsta->per_win_succ_pkts = 0;
++	ewma_sta_per_init(&arsta->per);
++	spin_unlock_bh(&ar->ab->base_lock);
++	mutex_unlock(&ar->conf_mutex);
++
++	return count;
++}
++
++static const struct file_operations fops_sta_per = {
++	.read = ath11k_dbg_sta_read_per,
++	.write = ath11k_dbg_sta_write_per,
++	.open = simple_open,
++	.owner = THIS_MODULE,
++	.llseek = default_llseek,
++};
++
+ void ath11k_debugfs_sta_op_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			       struct ieee80211_sta *sta, struct dentry *dir)
+ {
+@@ -1160,4 +1238,5 @@ void ath11k_debugfs_sta_op_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif
+ 		debugfs_create_file("total_ps_duration", 0440, dir, sta,
+ 				    &fops_total_ps_duration);
+ 	}
++	debugfs_create_file("sta_per", 0600, dir, sta, &fops_sta_per);
+ }
