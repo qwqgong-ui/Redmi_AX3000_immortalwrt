@@ -9,8 +9,9 @@ peer_id, decap format, or 802.11 frame type triggered null_q_desc.
 
 Rate-limit repeated non-injected NSS REO rebinds for the same unchanged
 (peer_id, tid, queue->generation) after an initial burst of 2 immediate
-rebinds with a 1000 ms cooldown, and record per-TID notification counts
-and throttled counts in nss_reoq_stats.
+rebinds with a 30000 ms cooldown (live host-only verification proved
+123/123 Desc addr zero frames on STA TID 0 are routine MCBC frames), and
+record per-TID notification counts and throttled counts in nss_reoq_stats.
 
 Also record lightweight null_q_desc diagnostic counters (total, delivered,
 dropped, mcbc, per-TID counts, and last peer_id/tid/mcbc/decap/fc/len) in
@@ -195,7 +196,7 @@ of Desc addr zero exceptions.
 +	    ab->nss.reoq_stats.last_sent_generation[tid] == queue->generation &&
 +	    ab->nss.reoq_stats.same_gen_burst[tid] >= 2 &&
 +	    (ktime_get_coarse_boottime_ns() - ab->nss.reoq_stats.last_sent_ns[tid]) <
-+	    (u64)1000 * NSEC_PER_MSEC) {
++	    (u64)30000 * NSEC_PER_MSEC) {
 +		ab->nss.reoq_stats.throttled++;
 +		ret = 0;
 +		goto unlock;
