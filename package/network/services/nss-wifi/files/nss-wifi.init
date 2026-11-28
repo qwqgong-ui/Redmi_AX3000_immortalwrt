@@ -40,6 +40,18 @@ setup_rx_queues() {
 	logger -t nss-wifi 'NSS host RX queues assigned to CPUs 0 and 1'
 }
 
+configure_empty_pool_high_water() {
+	local config=/proc/sys/dev/nss/n2hcfg
+
+	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || return 0
+	[ "$(cat "$config/n2h_empty_pool_buf_core0")" = 4096 ] || return 0
+	[ "$(cat "$config/n2h_low_water_core0")" = 2048 ] || return 0
+	[ "$(cat "$config/n2h_high_water_core0")" = 4096 ] || return 0
+	printf '%s\n' 3072 > "$config/n2h_high_water_core0" || return 1
+	[ "$(cat "$config/n2h_high_water_core0")" = 3072 ] || return 1
+	logger -t nss-wifi 'NSS empty-buffer high water set to 3072'
+}
+
 start() {
 	local enabled monitor_test relay_trace ready=0 attempts=0 failed=0
 	. /lib/functions.sh
@@ -80,6 +92,7 @@ start() {
 	modprobe ath || return 1
 	modprobe qmi_helpers || return 1
 	if [ "$ready" = 1 ]; then
+		configure_empty_pool_high_water || logger -t nss-wifi 'NSS empty-buffer high-water update failed'
 		prepare_wired_tagging || logger -t nss-wifi 'QCA VLAN tagging not confirmed; wired NSS will stay inactive'
 		# Set up both host queues before any ath11k VDEV can receive traffic.
 		setup_rx_queues || logger -t nss-wifi 'NSS host RX steering not confirmed; continuing wireless startup'
