@@ -7,7 +7,9 @@ apply_defaults() {
 	local mem="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
 	local min_free frag_low_thresh frag_high_thresh
 
-	if [ "$mem" -gt 65536 ]; then # 128M
+	if [ "$mem" -gt 65536 ] && [ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ]; then
+		min_free=12288
+	elif [ "$mem" -gt 65536 ]; then # 128M
 		min_free=16384
 	elif [ "$mem" -gt 32768 ]; then # 64M
 		min_free=8192

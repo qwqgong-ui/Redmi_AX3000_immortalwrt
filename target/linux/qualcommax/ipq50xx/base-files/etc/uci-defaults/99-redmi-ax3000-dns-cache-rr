@@ -10,6 +10,12 @@ cache_service_records() {
 
 	config_get size "$section" cachesize
 	[ "$size" = "0" ] && return
+	case "$size" in
+		""|8000|16384)
+			uci -q set "dhcp.$section.cachesize=4096" || return 1
+			changed=1
+			;;
+	esac
 	config_get records "$section" cache_rr
 
 	# Cache capacity alone does not enable SVCB/HTTPS caching. Repeated
