@@ -1,0 +1,55 @@
+Subject: [PATCH] soc: qcom: use sleepable DMA for MPD firmware segments
+
+--- a/drivers/soc/qcom/mdt_loader.c
++++ b/drivers/soc/qcom/mdt_loader.c
+@@ -122,7 +122,7 @@
+ 	dma_addr_t dma_args, dma_addrs, dma_ptr;
+ 	int ret;
+ 
+-	args = dma_alloc_coherent(dev, sizeof(*args) + sizeof(*addrs), &dma_args, GFP_DMA);
++	args = dma_alloc_coherent(dev, sizeof(*args) + sizeof(*addrs), &dma_args, GFP_KERNEL);
+ 	if (!args) {
+ 		dev_err(dev, "Error in dma alloc regin: %ld\n", sizeof(*args));
+ 		return -ENOMEM;
+@@ -131,10 +131,11 @@
+ 	addrs = (void *) args + sizeof(*args);
+ 	dma_addrs = dma_args + sizeof(*args);
+ 
+-	ptr = dma_alloc_coherent(dev, phdr->p_filesz, &dma_ptr, GFP_DMA);
++	ptr = dma_alloc_coherent(dev, phdr->p_filesz, &dma_ptr, GFP_KERNEL);
+ 	if (!ptr) {
+ 		dev_err(dev, "Error in dma alloc ptr: %d\n", phdr->p_filesz);
+-		return -ENOMEM;
++		ret = -ENOMEM;
++		goto free_args;
+ 	}
+ 
+ 	args->addr = dma_addrs;
+@@ -145,19 +146,22 @@
+ 	ret = mdt_load_split_segment(ptr, phdrs, segment, fw_name, dev);
+ 	if (ret < 0) {
+ 		dev_err(dev, "Error in mdt_load_split_segment: %d\n", ret);
+-		return ret;
++		goto free_payload;
+ 	}
+ 
+ 	ret = qcom_scm_pas_load_segment(pas_id, segment, dma_args, 1);
+ 	if (ret < 0) {
+ 		dev_err(dev, "Error in qcom_scm_pas_load_segment: %d\n", ret);
+-		return ret;
+-	}
+-
++	} else {
++		ret = 0;
++	}
++
++free_payload:
+ 	dma_free_coherent(dev, phdr->p_filesz, ptr, dma_ptr);
++free_args:
+ 	dma_free_coherent(dev, sizeof(*args) + sizeof(*addrs), args, dma_args);
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ /**
