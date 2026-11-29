@@ -1,0 +1,94 @@
+From: fanha99 <fanha99@hotmail.com>
+Subject: [PATCH] wifi: ath11k: isolate CE RX page fragments by pipe
+
+Adapt the per-pipe CE allocation from openwrt-nss-edma to Linux 6.12.
+Apply the drain locking and host-mode behavior from the AX3000T port.
+
+--- a/drivers/net/wireless/ath/ath11k/ce.c
++++ b/drivers/net/wireless/ath/ath11k/ce.c
+@@ -319,6 +319,41 @@
+ 	return ret;
+ }
+ 
++static struct sk_buff *ath11k_ce_alloc_rx_skb(struct ath11k_ce_pipe *pipe)
++{
++	struct sk_buff *skb;
++	unsigned int len = SKB_HEAD_ALIGN(pipe->buf_sz + NET_SKB_PAD);
++	void *data;
++
++	lockdep_assert_held(&pipe->ab->ce.ce_lock);
++
++	if (len > PAGE_SIZE)
++		return dev_alloc_skb(pipe->buf_sz);
++
++	data = page_frag_alloc(&pipe->rx_frag_cache, len,
++			       GFP_ATOMIC | __GFP_NOWARN);
++	if (!data)
++		return NULL;
++
++	skb = build_skb(data, len);
++	if (!skb) {
++		page_frag_free(data);
++		return NULL;
++	}
++
++	skb_reserve(skb, NET_SKB_PAD);
++	return skb;
++}
++
++static void ath11k_ce_drain_rx_cache(struct ath11k_ce_pipe *pipe)
++{
++	struct ath11k_base *ab = pipe->ab;
++
++	spin_lock_bh(&ab->ce.ce_lock);
++	page_frag_cache_drain(&pipe->rx_frag_cache);
++	spin_unlock_bh(&ab->ce.ce_lock);
++}
++
+ static int ath11k_ce_rx_post_pipe(struct ath11k_ce_pipe *pipe)
+ {
+ 	struct ath11k_base *ab = pipe->ab;
+@@ -331,7 +366,7 @@
+ 
+ 	spin_lock_bh(&ab->ce.ce_lock);
+ 	while (pipe->rx_buf_needed) {
+-		skb = dev_alloc_skb(pipe->buf_sz);
++		skb = ath11k_ce_alloc_rx_skb(pipe);
+ 		if (!skb) {
+ 			ret = -ENOMEM;
+ 			goto exit;
+@@ -884,6 +919,7 @@
+ 	for (pipe_num = 0; pipe_num < ab->hw_params.ce_count; pipe_num++) {
+ 		pipe = &ab->ce.ce_pipe[pipe_num];
+ 		ath11k_ce_rx_pipe_cleanup(pipe);
++		ath11k_ce_drain_rx_cache(pipe);
+ 
+ 		/* Cleanup any src CE's which have interrupts disabled */
+ 		ath11k_ce_poll_send_completed(ab, pipe_num);
+@@ -999,6 +1035,7 @@
+ 
+ 	for (i = 0; i < ab->hw_params.ce_count; i++) {
+ 		pipe = &ab->ce.ce_pipe[i];
++		ath11k_ce_drain_rx_cache(pipe);
+ 
+ 		if (ath11k_ce_need_shadow_fix(i))
+ 			ath11k_dp_shadow_stop_timer(ab, &ab->ce.hp_timer[i]);
+--- a/drivers/net/wireless/ath/ath11k/ce.h
++++ b/drivers/net/wireless/ath/ath11k/ce.h
+@@ -6,6 +6,8 @@
+ 
+ #ifndef ATH11K_CE_H
+ #define ATH11K_CE_H
++
++#include <linux/mm_types.h>
+ 
+ #define CE_COUNT_MAX 12
+ 
+@@ -171,6 +173,7 @@
+ 	unsigned int attr_flags;
+ 	unsigned int buf_sz;
+ 	unsigned int rx_buf_needed;
++	struct page_frag_cache rx_frag_cache;
+ 
+ 	void (*send_cb)(struct ath11k_base *, struct sk_buff *);
+ 	void (*recv_cb)(struct ath11k_base *, struct sk_buff *);
