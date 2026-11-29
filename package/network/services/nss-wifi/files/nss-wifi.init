@@ -52,6 +52,12 @@ configure_empty_pool_high_water() {
 	logger -t nss-wifi 'NSS empty-buffer high water set to 3072'
 }
 
+set_ax3000_nss_clock() {
+	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || return 0
+	printf '%s\n' 1000000000 > /proc/sys/dev/nss/clock/current_freq || return 1
+	[ "$(cat /proc/sys/dev/nss/clock/auto_scale)" = 0 ]
+}
+
 start() {
 	local enabled monitor_test relay_trace ready=0 attempts=0 failed=0
 	. /lib/functions.sh
@@ -92,6 +98,7 @@ start() {
 	modprobe ath || return 1
 	modprobe qmi_helpers || return 1
 	if [ "$ready" = 1 ]; then
+		set_ax3000_nss_clock || logger -t nss-wifi 'NSS maximum clock lock failed'
 		configure_empty_pool_high_water || logger -t nss-wifi 'NSS empty-buffer high-water update failed'
 		prepare_wired_tagging || logger -t nss-wifi 'QCA VLAN tagging not confirmed; wired NSS will stay inactive'
 		# Set up both host queues before any ath11k VDEV can receive traffic.
