@@ -1,0 +1,22 @@
+Subject: [PATCH] wifi: ath11k: limit Redmi AX3000 monitor status rings
+
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -6,6 +6,7 @@
+ 
+ #include <linux/ieee80211.h>
+ #include <linux/kernel.h>
++#include <linux/of.h>
+ #include <linux/skbuff.h>
+ #include <crypto/hash.h>
+ #include "core.h"
+@@ -681,7 +682,8 @@
+ 		ret = ath11k_dp_srng_setup(ar->ab,
+ 					   srng,
+ 					   HAL_RXDMA_MONITOR_STATUS, 0, dp->mac_id + i,
+-					   DP_RXDMA_MON_STATUS_RING_SIZE);
++					   of_machine_is_compatible("redmi,ax3000") ?
++					   128 : DP_RXDMA_MON_STATUS_RING_SIZE);
+ 		if (ret) {
+ 			ath11k_warn(ar->ab,
+ 				    "failed to setup rx_mon_status_refill_ring %d\n", i);

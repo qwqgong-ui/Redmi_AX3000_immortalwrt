@@ -56,7 +56,7 @@ status buffers, and host TX buffer indices.
 +
 +	dp->tx_comp_entries = DP_TX_COMP_RING_SIZE;
 +	if (of_machine_is_compatible("redmi,ax3000"))
-+		dp->tx_comp_entries = 4096;
++		dp->tx_comp_entries = 2048;
  	ath11k_dp_reo_update_reset(dp);
  	INIT_LIST_HEAD(&dp->dp_full_mon_mpdu_list);
  
