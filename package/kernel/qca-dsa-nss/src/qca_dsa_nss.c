@@ -257,16 +257,15 @@ static void node_receive(struct net_device *dev, struct sk_buff *skb,
 		goto drop;
 	conduit = dp->cpu_dp->conduit;
 	phys_if = nss_cmn_get_interface_number_by_dev(conduit);
-	spin_lock_bh(&table_lock);
 	for (i = 0; i < DSA_NSS_MAX_NODES; i++) {
-		if (nodes[i].dev == dev && nodes[i].handler &&
-		    nodes[i].phys_if == phys_if) {
-			vid = nodes[i].vid;
+		if (smp_load_acquire(&nodes[i].handler) &&
+		    READ_ONCE(nodes[i].dev) == dev &&
+		    READ_ONCE(nodes[i].phys_if) == phys_if) {
+			vid = READ_ONCE(nodes[i].vid);
 			matched = true;
 			break;
 		}
 	}
-	spin_unlock_bh(&table_lock);
 	if (!matched)
 		goto drop;
 	if (dp->bridge && dp->bridge->tx_fwd_offload) {
@@ -296,7 +295,10 @@ static void node_receive(struct net_device *dev, struct sk_buff *skb,
 	skb->pkt_type = PACKET_HOST;
 	skb->protocol = eth_type_trans(skb, dev);
 	dev_sw_netstats_rx_add(dev, skb->len + ETH_HLEN);
-	netif_receive_skb(skb);
+	if (napi)
+		napi_gro_receive(napi, skb);
+	else
+		netif_receive_skb(skb);
 	rcu_read_unlock();
 	return;
 drop:
@@ -331,7 +333,7 @@ static int node_create(struct dsa_nss_node *n, struct dsa_nss_want *w)
 		return -ENODEV;
 	if (!nss_vlan_prepare_if(n->ifnum, n))
 		return -EIO;
-	n->handler = true;
+	smp_store_release(&n->handler, true);
 	if (nss_vlan_tx_set_mac_addr_msg(n->ifnum, n->mac) != NSS_TX_SUCCESS ||
 	    nss_vlan_tx_set_mtu_msg(n->ifnum, n->mtu) != NSS_TX_SUCCESS ||
 	    nss_vlan_tx_add_tag_msg(n->ifnum, ((u32)ETH_P_8021Q << 16) | n->vid,
@@ -367,7 +369,8 @@ static int node_destroy(struct dsa_nss_node *n)
 	}
 	if (n->handler) {
 		nss_unregister_vlan_if(n->ifnum);
-		n->handler = false;
+		WRITE_ONCE(n->handler, false);
+		synchronize_rcu();
 	}
 	if (nss_dynamic_interface_dealloc_node(n->ifnum,
 		NSS_DYNAMIC_INTERFACE_TYPE_VLAN) != NSS_TX_SUCCESS) {
