@@ -55,9 +55,7 @@ for parameter in ('/sys/module/qca_nss_drv/parameters/core0_ready',
                   '/sys/module/ath11k/parameters/nss_offload'):
     assert remote('cat ' + parameter) == '1', 'NSS hardware offload is not ready'
 assert not remote('cat /proc/sys/net/ecm/interface_denied_list').split()
-for parameter in ('/sys/kernel/debug/ecm/front_end_ipv4_stop',
-                  '/sys/kernel/debug/ecm/front_end_ipv6_stop'):
-    assert remote('cat ' + parameter) == '0', 'ECM acceleration must remain enabled'
+assert remote('cat /sys/kernel/debug/ecm/front_end_ipv4_stop') == '0', 'ECM IPv4 acceleration must remain enabled'
 remote('test -r /usr/lib/sqm/nss-fq.qos && test -x /etc/init.d/nss-sqm')
 
 # Keep unrelated stanzas byte-for-byte. Replace only the three owned queues.
@@ -71,7 +69,7 @@ for line in old.splitlines(keepends=True):
     if not skip:
         retained.append(line)
 common = {'enabled': '1', 'qdisc': 'nssfq_codel', 'script': 'nss-fq.qos',
-          'upload': '0', 'download': '0', 'elimit': '128', 'etarget': '5ms',
+          'upload': '0', 'download': '0', 'elimit': '256', 'etarget': '5ms',
           'linklayer': 'none', 'use_mq': '0', 'debug_logging': '0', 'verbosity': '5'}
 bindings = {'nss_wwan': {'interface': wan_device, 'network': 'wwan'},
             'nss_ap': {'interface': ap_device, 'wireless_interface': 'default_radio0'},

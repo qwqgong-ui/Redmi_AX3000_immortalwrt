@@ -13,7 +13,7 @@ sqm_start() {
 	fi
 	modprobe qca-nss-qdisc || return 1
 	$TC qdisc replace dev "$IFACE" root handle 10: nssfq_codel \
-		limit "${ELIMIT:-128}" flows 128 quantum 1514 target "${ETARGET:-5ms}" \
+		limit "${ELIMIT:-256}" flows 128 quantum 1514 target "${ETARGET:-5ms}" \
 		interval 100ms set_default accel_mode 0 || return 1
 	tc qdisc show dev "$IFACE" | grep -q '^qdisc nssfq_codel 10: root'
 }

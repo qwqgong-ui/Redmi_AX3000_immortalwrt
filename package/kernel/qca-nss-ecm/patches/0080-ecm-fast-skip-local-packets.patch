@@ -1,0 +1,52 @@
+Subject: [PATCH] ecm: fast-skip locally sourced IPv4 packets before hook lock
+
+Locally sourced packets (such as host sockets and transparent proxy TX
+traffic) always have skb->skb_iif == 0, which causes dev_get_by_index()
+to return NULL and both ecm_ipv4_post_routing_hook() and
+ecm_ipv4_bridge_post_routing_hook() to ignore the packet and return
+NF_ACCEPT.
+
+Currently, every such packet still acquires the global ecm_ipv4_lock
+spinlock, runs PPTP/L2TP checks, and on bridged LAN egress parses
+Ethernet/VLAN headers and takes/releases a bridge netdev reference
+before discovering skb->skb_iif == 0.
+
+Check !skb->skb_iif at the entry of both IPv4 post-routing hooks so
+locally sourced packets bypass the global spinlock and helper calls
+while preserving the exact exception statistics and NF_ACCEPT result.
+
+--- a/frontends/cmn/ecm_ipv4.c
++++ b/frontends/cmn/ecm_ipv4.c
+@@ -1732,6 +1732,15 @@
+ 		return NF_ACCEPT;
+ 	}
+ 
++	/*
++	 * Locally sourced packets are not processed in ECM. Fast-skip them
++	 * before acquiring ecm_ipv4_lock or performing interface lookups.
++	 */
++	if (unlikely(!skb->skb_iif)) {
++		ecm_stats_v4_inc(ECM_STATS_V4_EXCEPTION_CMN, ECM_STATS_V4_EXCEPTION_LOCAL_PACKETS_IGNORED);
++		return NF_ACCEPT;
++	}
++
+ 	/*
+ 	 * If operations have stopped then do not process packets
+ 	 */
+@@ -1946,6 +1955,16 @@
+ 		return NF_ACCEPT;
+ 	}
+ 
++	/*
++	 * Locally sourced packets are not processed in ECM. Fast-skip them
++	 * before acquiring ecm_ipv4_lock, parsing headers, or taking a bridge
++	 * reference.
++	 */
++	if (unlikely(!skb->skb_iif)) {
++		ecm_stats_v4_inc(ECM_STATS_V4_EXCEPTION_CMN, ECM_STATS_V4_EXCEPTION_BRIDGE_LOCAL_PACKETS_IGNORED);
++		return NF_ACCEPT;
++	}
++
+ 	/*
+ 	 * If operations have stopped then do not process packets
+ 	 */

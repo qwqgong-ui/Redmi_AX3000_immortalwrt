@@ -20,7 +20,11 @@ prepare_wired_tagging() {
 }
 
 setup_rx_queues() {
-	local queue0 queue1
+	local queue0 queue1 bitmap="${1:-1}"
+	case "$bitmap" in
+		1|2|3) ;;
+		*) bitmap=1 ;;
+	esac
 	[ -d /sys/devices/system/cpu/cpu1 ] || return 1
 	if [ -r /sys/devices/system/cpu/cpu1/online ]; then
 		[ "$(cat /sys/devices/system/cpu/cpu1/online)" = 1 ] || return 1
@@ -34,10 +38,10 @@ setup_rx_queues() {
 	# These are host CPUs, independent of the single NSS firmware core.
 	printf '%s' 0 > "/proc/irq/$queue0/smp_affinity_list" || return 1
 	printf '%s' 1 > "/proc/irq/$queue1/smp_affinity_list" || return 1
-	printf '%s' 3 > /proc/sys/dev/nss/rps/hash_bitmap || return 1
+	printf '%s' "$bitmap" > /proc/sys/dev/nss/rps/hash_bitmap || return 1
 	printf '%s' 1 > /proc/sys/dev/nss/rps/enable || return 1
 	[ "$(cat /proc/sys/dev/nss/rps/enable)" = 1 ] || return 1
-	logger -t nss-wifi 'NSS host RX queues assigned to CPUs 0 and 1'
+	logger -t nss-wifi "NSS host RX queues assigned to CPUs 0 and 1 (rps_hash_bitmap=$bitmap)"
 }
 
 configure_empty_pool_high_water() {
@@ -52,6 +56,16 @@ configure_empty_pool_high_water() {
 	logger -t nss-wifi 'NSS empty-buffer high water set to 3072'
 }
 
+configure_n2h_queue_limit() {
+	local config=/proc/sys/dev/nss/n2hcfg
+
+	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || return 0
+	[ -w "$config/n2h_queue_limit_core0" ] || return 0
+	printf '%s\n' 512 > "$config/n2h_queue_limit_core0" || return 1
+	[ "$(cat "$config/n2h_queue_limit_core0")" = 512 ] || return 1
+	logger -t nss-wifi 'NSS N2H queue limit set to 512'
+}
+
 set_ax3000_nss_clock() {
 	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || return 0
 	printf '%s\n' 1000000000 > /proc/sys/dev/nss/clock/current_freq || return 1
@@ -59,7 +73,7 @@ set_ax3000_nss_clock() {
 }
 
 start() {
-	local enabled monitor_test relay_trace ready=0 attempts=0 failed=0
+	local enabled monitor_test relay_trace rps_hash_bitmap ready=0 attempts=0 failed=0
 	. /lib/functions.sh
 	config_load nss-wifi
 	config_get_bool enabled main enabled 1
@@ -67,6 +81,7 @@ start() {
 	config_get_bool monitor_test main monitor_test 0
 	# Rate-limited EAPOL/relay trace from the first association onward.
 	config_get_bool relay_trace main relay_trace 0
+	config_get rps_hash_bitmap main rps_hash_bitmap 1
 
 	# Parameters are sampled when ath11k probes; do not reload live radios.
 	if [ -d /sys/module/ath11k ]; then
@@ -100,9 +115,10 @@ start() {
 	if [ "$ready" = 1 ]; then
 		set_ax3000_nss_clock || logger -t nss-wifi 'NSS maximum clock lock failed'
 		configure_empty_pool_high_water || logger -t nss-wifi 'NSS empty-buffer high-water update failed'
+		configure_n2h_queue_limit || logger -t nss-wifi 'NSS N2H queue-limit update failed'
 		prepare_wired_tagging || logger -t nss-wifi 'QCA VLAN tagging not confirmed; wired NSS will stay inactive'
 		# Set up both host queues before any ath11k VDEV can receive traffic.
-		setup_rx_queues || logger -t nss-wifi 'NSS host RX steering not confirmed; continuing wireless startup'
+		setup_rx_queues "$rps_hash_bitmap" || logger -t nss-wifi 'NSS host RX steering not confirmed; continuing wireless startup'
 		# Register bridge notifications before netifd creates wireless members.
 		modprobe qca-nss-bridge-mgr || failed=1
 		# Optional managers must see a ready core before netifd creates sessions.

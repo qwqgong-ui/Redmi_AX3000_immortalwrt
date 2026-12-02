@@ -1,0 +1,24 @@
+#!/bin/sh /etc/rc.common
+
+START=99
+
+IRQ_PATTERN='bam_dma|nss_empty_buf_sos|nss_empty_buf_queue|ce1|ce2|ce3|rxdma2host-destination-ring-mac1|ppdu-end-interrupts-mac1|DP_EXT_IRQ'
+
+set_affinity() {
+	local mask="$1" irq
+
+	for irq in $(awk -v pat="$IRQ_PATTERN" '$0 ~ pat { gsub(":", "", $1); print $1 }' /proc/interrupts); do
+		[ -w "/proc/irq/$irq/smp_affinity_list" ] && printf '%s\n' "$mask" > "/proc/irq/$irq/smp_affinity_list"
+	done
+}
+
+start() {
+	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || return 0
+	# Pin Wi-Fi/NSS helper IRQs to CPU0; preserve nss_queue0 (CPU0) and nss_queue1 (CPU1).
+	set_affinity 0
+}
+
+stop() {
+	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || return 0
+	set_affinity 0-1
+}
