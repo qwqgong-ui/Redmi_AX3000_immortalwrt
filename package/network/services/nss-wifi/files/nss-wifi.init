@@ -66,6 +66,22 @@ configure_n2h_queue_limit() {
 	logger -t nss-wifi 'NSS N2H queue limit set to 512'
 }
 
+configure_n2h_gro_batching() {
+	local config=/proc/sys/dev/nss/n2hcfg
+	local timeout="${1:-20000}" defer="${2:-2}"
+
+	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || return 0
+	case "$timeout" in ''|*[!0-9]*) timeout=20000 ;; esac
+	case "$defer" in ''|*[!0-9]*) defer=2 ;; esac
+	if [ -w "$config/gro_flush_timeout" ]; then
+		printf '%s\n' "$timeout" > "$config/gro_flush_timeout" || return 1
+	fi
+	if [ -w "$config/napi_defer_hard_irqs" ]; then
+		printf '%s\n' "$defer" > "$config/napi_defer_hard_irqs" || return 1
+	fi
+	logger -t nss-wifi "NSS N2H GRO batching set (gro_flush_timeout=$timeout napi_defer_hard_irqs=$defer)"
+}
+
 set_ax3000_nss_clock() {
 	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || return 0
 	printf '%s\n' 1000000000 > /proc/sys/dev/nss/clock/current_freq || return 1
@@ -73,7 +89,7 @@ set_ax3000_nss_clock() {
 }
 
 start() {
-	local enabled monitor_test relay_trace rps_hash_bitmap ready=0 attempts=0 failed=0
+	local enabled monitor_test relay_trace rps_hash_bitmap n2h_gro_flush_timeout n2h_napi_defer_hard_irqs ready=0 attempts=0 failed=0
 	. /lib/functions.sh
 	config_load nss-wifi
 	config_get_bool enabled main enabled 1
@@ -82,6 +98,8 @@ start() {
 	# Rate-limited EAPOL/relay trace from the first association onward.
 	config_get_bool relay_trace main relay_trace 0
 	config_get rps_hash_bitmap main rps_hash_bitmap 1
+	config_get n2h_gro_flush_timeout main n2h_gro_flush_timeout 20000
+	config_get n2h_napi_defer_hard_irqs main n2h_napi_defer_hard_irqs 2
 
 	# Parameters are sampled when ath11k probes; do not reload live radios.
 	if [ -d /sys/module/ath11k ]; then
@@ -116,6 +134,7 @@ start() {
 		set_ax3000_nss_clock || logger -t nss-wifi 'NSS maximum clock lock failed'
 		configure_empty_pool_high_water || logger -t nss-wifi 'NSS empty-buffer high-water update failed'
 		configure_n2h_queue_limit || logger -t nss-wifi 'NSS N2H queue-limit update failed'
+		configure_n2h_gro_batching "$n2h_gro_flush_timeout" "$n2h_napi_defer_hard_irqs" || logger -t nss-wifi 'NSS N2H GRO batching update failed'
 		prepare_wired_tagging || logger -t nss-wifi 'QCA VLAN tagging not confirmed; wired NSS will stay inactive'
 		# Set up both host queues before any ath11k VDEV can receive traffic.
 		setup_rx_queues "$rps_hash_bitmap" || logger -t nss-wifi 'NSS host RX steering not confirmed; continuing wireless startup'

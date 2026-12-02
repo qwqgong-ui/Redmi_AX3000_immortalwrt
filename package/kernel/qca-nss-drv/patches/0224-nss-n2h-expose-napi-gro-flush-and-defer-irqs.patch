@@ -1,0 +1,143 @@
+Subject: [PATCH] nss-drv: expose NAPI gro_flush_timeout and napi_defer_hard_irqs
+
+qca-nss-drv polls N2H queues on an internal dummy net_device
+(nss_ctx->napi_ndev) and completes NAPI with napi_complete(), so tuning
+gro_flush_timeout or napi_defer_hard_irqs on physical/DSA netdevs has no
+effect on N2H GRO coalescing.
+
+Switch nss_core_handle_napi_queue() to napi_complete_done(napi, processed)
+and only re-enable the hard IRQ when napi_complete_done() returns true,
+matching standard Linux NAPI semantics (identical to prior behavior when
+both tunables are 0). Expose /proc/sys/dev/nss/n2hcfg/gro_flush_timeout
+(0..1000000 ns) and /proc/sys/dev/nss/n2hcfg/napi_defer_hard_irqs (0..16),
+both defaulting to 0 at boot.
+
+--- a/nss_core.c
++++ b/nss_core.c
+@@ -2734,8 +2734,8 @@
+ 
+ 	processed = nss_core_handle_cause_queue(int_ctx, int_ctx->cause, budget);
+ 	if (processed < budget) {
+-		napi_complete(napi);
+-		enable_irq(int_ctx->irq);
++		if (napi_complete_done(napi, processed))
++			enable_irq(int_ctx->irq);
+ 	}
+ 
+ 	return processed;
+--- a/nss_n2h.c
++++ b/nss_n2h.c
+@@ -1673,6 +1673,71 @@
+ 	return nss_n2h_host_bp_cfg_handler(ctl, write, buffer, lenp, ppos, NSS_CORE_1);
+ }
+ 
++static unsigned long nss_n2h_gro_flush_timeout;
++static int nss_n2h_napi_defer_hard_irqs;
++
++/*
++ * nss_n2h_gro_flush_timeout_handler()
++ *	Sets gro_flush_timeout (ns) on the NSS dummy NAPI net_device.
++ */
++static int nss_n2h_gro_flush_timeout_handler(compat_const struct ctl_table *ctl,
++				int write, void __user *buffer,
++				size_t *lenp, loff_t *ppos)
++{
++	unsigned long prev = nss_n2h_gro_flush_timeout;
++	int ret, core;
++
++	ret = proc_doulongvec_minmax(ctl, write, buffer, lenp, ppos);
++	if (ret || !write)
++		return ret;
++
++	if (nss_n2h_gro_flush_timeout > 1000000UL) {
++		nss_n2h_gro_flush_timeout = prev;
++		return -EINVAL;
++	}
++
++	for (core = 0; core < nss_top_main.num_nss; core++) {
++		struct nss_ctx_instance *nss_ctx = &nss_top_main.nss[core];
++
++		if (nss_ctx->napi_ndev)
++			WRITE_ONCE(nss_ctx->napi_ndev->gro_flush_timeout,
++				   nss_n2h_gro_flush_timeout);
++	}
++
++	return 0;
++}
++
++/*
++ * nss_n2h_napi_defer_hard_irqs_handler()
++ *	Sets napi_defer_hard_irqs on the NSS dummy NAPI net_device.
++ */
++static int nss_n2h_napi_defer_hard_irqs_handler(compat_const struct ctl_table *ctl,
++				int write, void __user *buffer,
++				size_t *lenp, loff_t *ppos)
++{
++	int prev = nss_n2h_napi_defer_hard_irqs;
++	int ret, core;
++
++	ret = proc_dointvec(ctl, write, buffer, lenp, ppos);
++	if (ret || !write)
++		return ret;
++
++	if (nss_n2h_napi_defer_hard_irqs < 0 || nss_n2h_napi_defer_hard_irqs > 16) {
++		nss_n2h_napi_defer_hard_irqs = prev;
++		return -EINVAL;
++	}
++
++	for (core = 0; core < nss_top_main.num_nss; core++) {
++		struct nss_ctx_instance *nss_ctx = &nss_top_main.nss[core];
++
++		if (nss_ctx->napi_ndev)
++			WRITE_ONCE(nss_ctx->napi_ndev->napi_defer_hard_irqs,
++				   nss_n2h_napi_defer_hard_irqs);
++	}
++
++	return 0;
++}
++
+ static struct ctl_table nss_n2h_table_single_core[] = {
+ 	{
+ 		.procname	= "n2h_empty_pool_buf_core0",
+@@ -1757,6 +1822,20 @@
+ 		.maxlen			= sizeof(int),
+ 		.mode			= 0644,
+ 		.proc_handler	= &nss_n2h_get_qos_mem_size_cfg_handler,
++	},
++	{
++		.procname	= "gro_flush_timeout",
++		.data		= &nss_n2h_gro_flush_timeout,
++		.maxlen		= sizeof(unsigned long),
++		.mode		= 0644,
++		.proc_handler	= &nss_n2h_gro_flush_timeout_handler,
++	},
++	{
++		.procname	= "napi_defer_hard_irqs",
++		.data		= &nss_n2h_napi_defer_hard_irqs,
++		.maxlen		= sizeof(int),
++		.mode		= 0644,
++		.proc_handler	= &nss_n2h_napi_defer_hard_irqs_handler,
+ 	}
+ };
+ 
+@@ -1915,6 +1994,20 @@
+ 		.maxlen			= sizeof(int),
+ 		.mode			= 0644,
+ 		.proc_handler	= &nss_n2h_get_qos_mem_size_cfg_handler,
++	},
++	{
++		.procname	= "gro_flush_timeout",
++		.data		= &nss_n2h_gro_flush_timeout,
++		.maxlen		= sizeof(unsigned long),
++		.mode		= 0644,
++		.proc_handler	= &nss_n2h_gro_flush_timeout_handler,
++	},
++	{
++		.procname	= "napi_defer_hard_irqs",
++		.data		= &nss_n2h_napi_defer_hard_irqs,
++		.maxlen		= sizeof(int),
++		.mode		= 0644,
++		.proc_handler	= &nss_n2h_napi_defer_hard_irqs_handler,
+ 	}
+ };
+ 
