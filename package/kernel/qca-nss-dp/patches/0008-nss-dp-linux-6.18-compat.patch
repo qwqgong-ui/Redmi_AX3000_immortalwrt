@@ -1,0 +1,28 @@
+Subject: [PATCH] nss-dp: add Linux 6.18 RPS flow table and platform_driver compatibility
+
+Linux 6.11+ unified platform_driver.remove (removing remove_new in 6.13+),
+and Linux 6.15+ replaced rps_dev_flow_table.mask with u8 log.
+
+--- a/nss_dp_main.c
++++ b/nss_dp_main.c
+@@ -540,7 +540,11 @@ static int nss_dp_get_rfs_cpu(struct net_device *netdev, struct sk_buff *skb)
+ 	}
+ 
+ 	hash = skb_get_hash(skb);
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0))
++	rxflow = &flow_table->flows[hash & ((1U << flow_table->log) - 1)];
++#else
+ 	rxflow = &flow_table->flows[hash & flow_table->mask];
++#endif
+ 	rxcpu = (uint32_t)rxflow->cpu;
+ 
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 9, 0))
+@@ -1107,7 +1111,7 @@ MODULE_DEVICE_TABLE(of, nss_dp_dt_ids);
+ 
+ static struct platform_driver nss_dp_drv = {
+ 	.probe = nss_dp_probe,
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0))
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) && (LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0))
+ 	.remove_new = nss_dp_remove,
+ #else
+ 	.remove = nss_dp_remove,

@@ -1,0 +1,126 @@
+Subject: [PATCH] nss-clients: switch removed timer APIs to Linux 6.18 equivalents
+
+Linux 6.15+ removed del_timer(), del_timer_sync(), and from_timer() in
+favor of timer_delete(), timer_delete_sync(), and timer_container_of().
+Update the remaining callsites in nss_qdisc, netlink, and tls clients.
+
+--- a/nss_qdisc/nss_qdisc_stats.c
++++ b/nss_qdisc/nss_qdisc_stats.c
+@@ -125,7 +125,7 @@
+  */
+ static void nss_qdisc_stats_get_timer_callback(struct timer_list *tm)
+ {
+-	struct nss_qdisc *nq = from_timer(nq, tm, stats_get_timer);
++	struct nss_qdisc *nq = timer_container_of(nq, tm, stats_get_timer);
+ 	nss_tx_status_t rc;
+ 	struct nss_if_msg nim;
+ 	int msg_type;
+@@ -189,12 +189,12 @@
+ 	if (!nq->stats_timer_initialized)
+ 		return;
+ 	WRITE_ONCE(nq->stats_stopping, true);
+-	del_timer_sync(&nq->stats_get_timer);
++	timer_delete_sync(&nq->stats_get_timer);
+ 	nss_if_cancel_msg(xchg(&nq->stats_cookie, 0));
+ 	/* A response callback already in flight may have passed its stop check
+ 	 * before the first timer deletion. Cancellation drains that callback.
+ 	 */
+-	del_timer_sync(&nq->stats_get_timer);
++	timer_delete_sync(&nq->stats_get_timer);
+ 	atomic_set(&nq->pending_stat_requests, 0);
+ 	nq->stats_timer_initialized = false;
+ }
+@@ -268,7 +268,7 @@
+ #if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0))
+ 	struct nss_qdisc *nq = (struct nss_qdisc *)data;
+ #else
+-	struct nss_qdisc_stats_wq *nqsw = from_timer(nqsw, tm, stats_get_timer);
++	struct nss_qdisc_stats_wq *nqsw = timer_container_of(nqsw, tm, stats_get_timer);
+ 	struct nss_qdisc *nq = nqsw->nq;
+ #endif
+ 
+@@ -674,7 +674,7 @@
+ 		list_del_init(&nqsw->stats_list);
+ 	cookie = xchg(&nqsw->stats_cookie, 0);
+ 	spin_unlock_bh(&nss_qdisc_stats_list_lock);
+-	del_timer_sync(&nqsw->stats_get_timer);
++	timer_delete_sync(&nqsw->stats_get_timer);
+ 	atomic_set(&nqsw->pending_stat_resp, 0);
+ 	wake_up(&nqsw->stats_resp_waitqueue);
+ 	nss_if_cancel_msg(cookie);
+@@ -688,7 +688,7 @@
+ 	spin_unlock_bh(&nss_qdisc_stats_list_lock);
+ 	nss_if_cancel_msg(cookie);
+ 	/* Drain a callback/timer that passed its stop check before gate closure. */
+-	del_timer_sync(&nqsw->stats_get_timer);
++	timer_delete_sync(&nqsw->stats_get_timer);
+ 	nss_qdisc_htable_dealloc(&nqsw->nqt);
+ 	nq->stats_wq = NULL;
+ 	kfree(nqsw);
+--- a/netlink/nss_nludp_st.c
++++ b/netlink/nss_nludp_st.c
+@@ -164,7 +164,7 @@
+ #if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0))
+ 	struct nss_nludp_st_private *priv = (struct nss_nludp_st_private *)data;
+ #else
+-	struct nss_nludp_st_private *priv = from_timer(priv, t, time_sync_timer);
++	struct nss_nludp_st_private *priv = timer_container_of(priv, t, time_sync_timer);
+ #endif
+ 	/*
+ 	 * Check if stop is called or test duration is over.
+@@ -198,7 +198,7 @@
+ #if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0))
+ 	struct nss_nludp_st_private *priv = (struct nss_nludp_st_private *)data;
+ #else
+-	struct nss_nludp_st_private *priv = from_timer(priv, t, test_duration_timer);
++	struct nss_nludp_st_private *priv = timer_container_of(priv, t, test_duration_timer);
+ #endif
+ 	atomic_set(&priv->disable_time_sync_timer, 1);
+ }
+@@ -235,7 +235,7 @@
+ 			 * Update time sync timer disable flag and delete test duration timer.
+ 			 */
+ 			atomic_set(&global.disable_time_sync_timer, 1);
+-			del_timer(&global.test_duration_timer);
++			timer_delete(&global.test_duration_timer);
+ 			break;
+ 
+ 		case NSS_UDP_ST_RESET_STATS_MSG:
+--- a/tls/nss_tlsmgr_tun.c
++++ b/tls/nss_tlsmgr_tun.c
+@@ -225,7 +225,7 @@
+ #if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0))
+ 	struct nss_tlsmgr_tun *tun = (struct nss_tlsmgr_tun *)data;
+ #else
+-	struct nss_tlsmgr_tun *tun = from_timer(tun, tm, notify.timer);
++	struct nss_tlsmgr_tun *tun = timer_container_of(tun, tm, notify.timer);
+ #endif
+ 	nss_tlsmgr_notify_callback_t cb;
+ 	struct nss_tlsmgr_stats stats;
+@@ -257,7 +257,7 @@
+ #if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0))
+ 	struct nss_tlsmgr_tun *tun = (struct nss_tlsmgr_tun *)data;
+ #else
+-	struct nss_tlsmgr_tun *tun = from_timer(tun, tm, notify.timer);
++	struct nss_tlsmgr_tun *tun = timer_container_of(tun, tm, notify.timer);
+ #endif
+ 	nss_tlsmgr_decongest_callback_t cb;
+ 	void *app_data;
+@@ -325,7 +325,7 @@
+ 	write_unlock_bh(&tun->lock);
+ 
+ 	BUG_ON(in_atomic());
+-	del_timer_sync(&tun->notify.timer);
++	timer_delete_sync(&tun->notify.timer);
+ }
+ 
+ /*
+@@ -452,7 +452,7 @@
+ 
+ 	nss_tlsmgr_unregister_notify(dev);
+ 
+-	del_timer_sync(&tun->decongest.timer);
++	timer_delete_sync(&tun->decongest.timer);
+ 	tun->decongest.app_data = NULL;
+ 	tun->decongest.cb = NULL;
+ 	tun->decongest.ticks = 0;
