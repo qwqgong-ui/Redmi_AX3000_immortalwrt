@@ -16,9 +16,9 @@
 	compatible = "redmi,ax3000", "qcom,ipq5018";
 
 	aliases {
-		ethernet0 = &dp1;
-		ethernet1 = &dp2;
-		label-mac-device = &dp2;
+		ethernet0 = &gmac0;
+		ethernet1 = &gmac1;
+		label-mac-device = &gmac1;
 		led-boot = &led_system_blue;
 		led-failsafe = &led_system_yellow;
 		led-running = &led_system_blue;
@@ -278,38 +278,26 @@
 	};
 };
 
-&switch {
+&uniphy0 {
 	status = "okay";
 
-	switch_mac_mode = <MAC_MODE_SGMII_CHANNEL0>;
-
-	qcom,port_phyinfo {
-		/* MAC0 -> GE PHY -> QCA8337 PHY4 */
-		port@0 {
-			port_id = <1>;
-			mdiobus = <&mdio0>;
-			phy_address = <7>;
-			phy_dac = <0x10 0x10>;
-		};
-
-		/* MAC1 -> SGMII -> QCA8337 SerDes */
-		port@1 {
-			port_id = <2>;
-			forced-speed = <1000>;
-			forced-duplex = <1>;
-		};
-	};
+	assigned-clocks = <&uniphy0 UNIPHY_CLK_REF>;
+	assigned-clock-rates = <UNIPHY_REFCLK_25MHZ>;
 };
 
-&dp1 {
+/* MAC0 -> GE PHY -> QCA8337 PHY4 (WAN path) */
+&gmac0 {
 	status = "okay";
 
 	nvmem-cells = <&hw_mac_addr 0>;
 	nvmem-cell-names = "mac-address";
 };
 
-&dp2 {
+/* MAC1 -> SGMII -> QCA8337 SerDes (LAN path) */
+&gmac1 {
 	status = "okay";
+
+	phy-mode = "sgmii";
 
 	nvmem-cells = <&hw_mac_addr 1>;
 	nvmem-cell-names = "mac-address";
@@ -367,7 +355,7 @@
 			port@0 {
 				reg = <0>;
 				phy-mode = "sgmii";
-				ethernet = <&dp2>;
+				ethernet = <&gmac1>;
 				dsa-tag-protocol = "qca-8021q";
 				qca,sgmii-enable-pll;
 
@@ -405,7 +393,7 @@
 				reg = <5>;
 				phy-handle = <&qca8337_4>;
 				phy-mode = "gmii";
-				ethernet = <&dp1>;
+				ethernet = <&gmac0>;
 				dsa-tag-protocol = "qca-8021q";
 			};
 		};
