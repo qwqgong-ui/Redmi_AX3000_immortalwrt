@@ -15,8 +15,12 @@ start() {
 	modprobe qca-dsa-nss || return 1
 	if [ -w /sys/kernel/debug/qca-dwmac-nss/fw_mask ] &&
 	   [ "$(cat /sys/kernel/debug/qca-dwmac-nss/fw_mask 2>/dev/null)" = "0x0" ]; then
-		# Arm GMAC1 (eth1, phys_if 2 -> BIT(2) = 0x4) before qca-dsa-nss attaches.
-		printf '%s\n' 4 > /sys/kernel/debug/qca-dwmac-nss/fw_mask || return 1
+		# Map phys_if 1 -> eth1 (GMAC1, DSA conduit on IPQ5018) and arm BIT(1) = 0x2
+		# before qca-dsa-nss attaches.
+		if [ -w /sys/kernel/debug/qca-dwmac-nss/ifmap ]; then
+			printf '%s\n' '1:eth1' > /sys/kernel/debug/qca-dwmac-nss/ifmap || return 1
+		fi
+		printf '%s\n' 2 > /sys/kernel/debug/qca-dwmac-nss/fw_mask || return 1
 	fi
 	for attempt in 1 2 3 4 5; do
 		if [ "$(cat /sys/module/qca_dsa_nss/parameters/enabled 2>/dev/null)" = Y ]; then
