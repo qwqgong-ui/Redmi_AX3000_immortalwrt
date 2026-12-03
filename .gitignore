@@ -34,6 +34,7 @@ git-src
 .project
 .cproject
 .ccache
+.sccache
 .vscode*
 __pycache__/
 *.py[cod]

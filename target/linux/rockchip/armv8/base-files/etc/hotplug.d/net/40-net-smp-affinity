@@ -38,12 +38,16 @@ ezpro,mrkaio-m68s|\
 firefly,rk3568-roc-pc|\
 friendlyarm,nanopi-r3s|\
 friendlyarm,nanopi-r5c|\
+graperain,g3568-v2|\
 linkease,easepi-r1|\
 lunzn,fastrhino-r66s|\
 mmbox,anas3035|\
 nlnet,xiguapi-v3|\
+radxa,e20c|\
 radxa,e25|\
 sinovoip,rk3568-bpi-r2pro|\
+widora,mangopi-m28c|\
+widora,mangopi-m28k|\
 xunlong,orangepi-5-plus)
 	set_interface_core 2 "eth0"
 	set_interface_core 4 "eth1"
@@ -66,6 +70,7 @@ xunlong,orangepi-r1-plus-lts)
 	set_interface_core 2 "eth0"
 	set_interface_core 4 "eth1" "xhci-hcd:usb[0-9]+"
 	;;
+friendlyarm,nanopi-m5|\
 friendlyarm,nanopi-r4s|\
 friendlyarm,nanopi-r4se|\
 friendlyarm,nanopi-r4s-enterprise|\
@@ -99,11 +104,6 @@ lyt,t68m)
 	set_interface_core 2 "lan2"
 	set_interface_core 4 "lan3"
 	set_interface_core 8 "lan4"
-	;;
-radxa,e20c|\
-widora,mangopi-m28c|\
-widora,mangopi-m28k)
-	set_interface_core 2 "eth0"
 	;;
 radxa,e52c)
 	set_interface_core 10 "lan"

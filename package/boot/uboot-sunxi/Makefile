@@ -9,8 +9,8 @@
 include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/kernel.mk
 
-PKG_VERSION:=2025.01
-PKG_HASH:=cdef7d507c93f1bbd9f015ea9bc21fa074268481405501945abc6f854d5b686f
+PKG_VERSION:=2026.04
+PKG_HASH:=ac7c04b8b7004923b00a4e5d6699c5df4d21233bac9fda690d8cfbc209fff2fd
 
 PKG_MAINTAINER:=Zoltan HERPAI <wigyori@uid0.hu>
 
@@ -78,6 +78,15 @@ define U-Boot/A20-OLinuXino_MICRO
   BUILD_SUBTARGET:=cortexa7
   NAME:=A20 OLinuXino MICRO
   BUILD_DEVICES:=olimex_a20-olinuxino-micro
+endef
+
+define U-Boot/avaota-a1
+  BUILD_SUBTARGET:=cortexa53
+  NAME:=Avaota A1
+  BUILD_DEVICES:=yuzukihd_avaota-a1
+  DEPENDS:=+PACKAGE_u-boot-avaota-a1:trusted-firmware-a-sunxi-a523
+  UENV:=a523
+  ATF:=a523
 endef
 
 define U-Boot/Bananapi
@@ -264,6 +273,12 @@ define U-Boot/pangolin
   UENV:=pangolin
 endef
 
+define U-Boot/pinecube
+  BUILD_SUBTARGET:=cortexa7
+  NAME:=Pine64 PineCube
+  BUILD_DEVICES:=pine64_pinecube
+endef
+
 define U-Boot/popstick
   BUILD_SUBTARGET:=arm926ejs
   NAME:=PopStick
@@ -314,6 +329,15 @@ define U-Boot/pine64_plus
   DEPENDS:=+PACKAGE_u-boot-pine64_plus:trusted-firmware-a-sunxi-a64
   UENV:=a64
   ATF:=a64
+endef
+
+define U-Boot/radxa-cubie-a5e
+  BUILD_SUBTARGET:=cortexa53
+  NAME:=Radxa Cubie A5E
+  BUILD_DEVICES:=radxa_cubie-a5e
+  DEPENDS:=+PACKAGE_u-boot-radxa-cubie-a5e:trusted-firmware-a-sunxi-a523
+  UENV:=a523
+  ATF:=a523
 endef
 
 define U-Boot/bananapi_m2_plus_h3
@@ -400,8 +424,53 @@ define U-Boot/bananapi_p2_zero
   BUILD_DEVICES:=sinovoip_bpi-p2-zero
 endef
 
+define U-Boot/mangopi_mqdual_t113
+  BUILD_SUBTARGET:=cortexa7
+  NAME:=MangoPi MQDual (T113)
+  BUILD_DEVICES:=widora_mangopi-mqdual-t113
+endef
+
+define U-Boot/myir_myd_t113x-emmc
+  BUILD_SUBTARGET:=cortexa7
+  NAME:=MYIR MYD-T113X eMMC
+  BUILD_DEVICES:=myir_myd-yt113x-emmc
+  UENV:=t113.ttyS5
+endef
+
+define U-Boot/myir_myd_t113x-spi
+  BUILD_SUBTARGET:=cortexa7
+  NAME:=MYIR MYD-T113X SPI
+  BUILD_DEVICES:=myir_myd-yt113x-spi
+  UENV:=t113.ttyS5
+endef
+
+define U-Boot/olimex_olinuxino
+  BUILD_SUBTARGET:=cortexa7
+  NAME:=Olimex Olinuxino T113
+  BUILD_DEVICES:=olimex_olinuxino
+endef
+
+define U-Boot/rongpin_rp_t113
+  BUILD_SUBTARGET:=cortexa7
+  NAME:=Rongpin RP-T113
+  BUILD_DEVICES:=rongpin_rp-t113
+  UENV:=t113.ttyS3
+endef
+
+define U-Boot/radxa-cubie-a5e
+  BUILD_SUBTARGET:=cortexa53
+  NAME:=Radxa Cubie A5E
+  BUILD_DEVICES:=radxa_cubie-a5e
+  DEPENDS:=+PACKAGE_u-boot-radxa-cubie-a5e:trusted-firmware-a-sunxi-a523
+  UENV:=a523
+  ATF:=a523
+endef
 
 UBOOT_TARGETS := \
+	mangopi_mqdual_t113 \
+	myir_myd_t113x-emmc \
+	myir_myd_t113x-spi \
+	rongpin_rp_t113 \
 	a64-olinuxino \
 	a64-olinuxino-emmc \
 	A10-OLinuXino-Lime \
@@ -410,6 +479,7 @@ UBOOT_TARGETS := \
 	A20-OLinuXino-Lime2 \
 	A20-OLinuXino-Lime2-eMMC \
 	A20-OLinuXino_MICRO \
+	avaota-a1 \
 	bananapi_m2_plus_h3 \
 	Bananapi \
 	bananapi_m2_berry \
@@ -438,6 +508,7 @@ UBOOT_TARGETS := \
 	nanopi_neo2 \
 	nanopi_r1 \
 	nanopi_r1s_h5 \
+	olimex_olinuxino \
 	orangepi_zero \
 	orangepi_r1 \
 	orangepi_one \
@@ -451,12 +522,15 @@ UBOOT_TARGETS := \
 	orangepi_zero2w \
 	orangepi_zero3 \
 	pangolin \
+	pinecube \
 	popstick \
 	pine64_plus \
+	radxa-cubie-a5e \
 	Sinovoip_BPI_M3 \
 	sopine_baseboard \
 	orangepi_zero_plus \
-	libretech_all_h3_cc_h5
+	libretech_all_h3_cc_h5 \
+	radxa-cubie-a5e
 
 UBOOT_CONFIGURE_VARS += USE_PRIVATE_LIBGCC=yes
 

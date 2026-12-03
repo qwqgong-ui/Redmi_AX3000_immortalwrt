@@ -36,6 +36,9 @@ function set_fixed_freq(data, config) {
 
 	if (wildcard(data.htmode, 'VHT*'))
 		set_default(config, 'vht', 1);
+
+	if (config.mode in [ 'sta', 'adhoc', 'mesh' ])
+		set_default(config, 'noscan', true);
 }
 
 export function ratestr(rate) {
@@ -57,13 +60,42 @@ export function ratelist(rates) {
 	return join(",", map(rates, (rate) => ratestr(rate)));
 };
 
-function setup_sta(data, config) {
-	iface.parse_encryption(config, data);
+const sae_compat_re = /^sae-compat/;
 
-	if (config.auth_type in [ 'sae', 'owe', 'eap2', 'eap192' ])
+function setup_sta(data, config, phy_features) {
+	/* WPA3 Specification v3.5 2.4: no separate Compatibility Mode for STAs */
+	if (config.mode == 'sta' && config.encryption)
+		config.encryption = replace(config.encryption, sae_compat_re, 'sae-mixed');
+
+	/* use what a 6 GHz AP with the same configuration offers */
+	if (config.mode == 'sta')
+		config.encryption = iface.encryption_sta_band(config.encryption, data.band,
+			config.mlo ? config.mlo_bands : null);
+
+	/* WPA3 Specification v3.5 2.5 items 9 and 10: "A STA that enables EHT
+	 * or MLO shall, in its Network Profile, allow AKM suite selector
+	 * 00-0F-AC:24" and "allow GCMP-256 to be selected as a pairwise cipher" */
+	let eht = wildcard(data.htmode ?? '', 'EHT*');
+	if (eht)
+		set_default(config, 'sae_ext_key', true);
+	let sta_gcmp256 = eht && config.mode == 'sta' && config.gcmp256 !== false &&
+		phy_features?.cipher_gcmp256;
+
+	iface.parse_encryption(config, data, phy_features);
+
+	if (sta_gcmp256 && (config.wpa & 2) && config.wpa_pairwise == 'CCMP')
+		config.wpa_pairwise = 'CCMP GCMP-256';
+
+	if (config.auth_type in [ 'sae', 'owe', 'eap2', 'eap192', 'dpp' ])
 		config.ieee80211w = 2;
-	else if (config.auth_type in [ 'psk-sae' ] && !config.ieee80211w)
+	else if (config.auth_type in [ 'psk-sae', 'eap-eap2' ] && !config.ieee80211w)
 		config.ieee80211w = 1;
+
+	/* Easy Connect 3.0 8.4.2: PMF for every association with the DPP AKM,
+	 * which wpa_supplicant does not enable on its own (wpas_get_ssid_pmf()). */
+	if (config.dpp && !config.ieee80211w)
+		config.ieee80211w = 1;
+
 	if ((wildcard(data.htmode, 'EHT*') || wildcard(data.htmode, 'HE*')) &&
 		config.rsn_override)
 		config.rsn_overriding = 1;
@@ -124,8 +156,15 @@ function setup_sta(data, config) {
 		iface.wpa_key_mgmt(config);
 		break;
 
+	case 'dpp':
+		iface.wpa_key_mgmt(config);
+		break;
+
 	case 'wps':
 		config.key_mgmt = 'WPS';
+		/* the reader of the wps_credentials event applies the credential,
+		 * as with hostapd.sh; the supplicant does not join with it */
+		append('wps_cred_processing', 1);
 		break;
 
 	case 'psk':
@@ -137,6 +176,8 @@ function setup_sta(data, config) {
 
 		if (config.mode == 'mesh' || config.auth_type == 'sae')
 			config.sae_password = `"${config.key}"`;
+		else if (length(config.key) == 64)
+			config.psk = config.key;
 		else
 			config.psk = `"${config.key}"`;
 
@@ -144,6 +185,7 @@ function setup_sta(data, config) {
 
 	case 'eap':
 	case 'eap2':
+	case 'eap-eap2':
 	case 'eap192':
 		iface.wpa_key_mgmt(config);
 		set_default(config, 'erp', config.fils);
@@ -186,6 +228,8 @@ function setup_sta(data, config) {
 	if (config.wpa_pairwise == 'GCMP') {
 		config.pairwise = 'GCMP';
 		config.group = 'GCMP';
+	} else if (config.wpa_pairwise) {
+		config.pairwise = config.wpa_pairwise;
 	}
 
 	config.key_mgmt ??= 'NONE';
@@ -226,6 +270,7 @@ function setup_sta(data, config) {
 		'domain_match', 'domain_match2',
 		'domain_suffix_match', 'domain_suffix_match2',
 		'private_key', 'private_key_passwd', 'private_key2', 'private_key2_passwd',
+		'dpp_connector',
 		 ]);
 	network_append_vars(config, [
 		'rsn_overriding', 'scan_ssid', 'noscan', 'disabled', 'multi_ap_profile', 'multi_ap_backhaul_sta',
@@ -234,6 +279,7 @@ function setup_sta(data, config) {
 		'disable_ht', 'disable_ht40', 'disable_vht', 'vht', 'max_oper_chwidth',
 		'ht40', 'beacon_int', 'ieee80211w', 'rates', 'mesh_basic_rates', 'mcast_rate',
 		'bssid_blacklist', 'bssid_whitelist', 'erp', 'eap', 'phase2',
+		'dpp_csign', 'dpp_netaccesskey',
 	]);
 }
 
@@ -280,6 +326,8 @@ export function generate(config_list, data, interface) {
 		return 1;
 	}
 
+	/* RECONFIGURE drops a control interface that the file does not name */
+	interface.config.ctrl_interface = '/var/run/wpa_supplicant';
 	interface.config.country = data.config.country_code;
 	interface.config.beacon_int = data.config.beacon_int;
 	if (!data.config.scan_list)
@@ -288,9 +336,13 @@ export function generate(config_list, data, interface) {
 	if (data.config.scan_list)
 		interface.config.freq_list = join(" ", data.config.scan_list);
 
-	append_vars(interface.config, [ 'country', 'beacon_int', 'freq_list' ]);
+	append_vars(interface.config, [ 'ctrl_interface', 'country', 'beacon_int', 'freq_list' ]);
 
-	setup_sta(data.config, interface.config);
+	let phy_features = {};
+	if (wildcard(data.config.htmode ?? '', 'EHT*'))
+		phy_features.cipher_gcmp256 = iface.phy_cipher_gcmp256(wiphy_info(data.phy));
+
+	setup_sta(data.config, interface.config, phy_features);
 
 	let file_name = `/var/run/wpa-supplicant-${interface.config.ifname}.conf`;
 	if (fs.stat(file_name))
@@ -299,7 +351,7 @@ export function generate(config_list, data, interface) {
 
 	let config = {
 		mode: interface.config.mode,
-		ctrl: '/var/run/wpa_supplicant',
+		ctrl: interface.config.ctrl_interface,
 		iface: interface.config.ifname,
 		config: file_name,
 		'4addr': !!interface.config.wds,

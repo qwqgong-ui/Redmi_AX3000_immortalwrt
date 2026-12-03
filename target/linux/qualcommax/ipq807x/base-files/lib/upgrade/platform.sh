@@ -1,7 +1,7 @@
 PART_NAME=firmware
 REQUIRE_IMAGE_METADATA=1
 
-RAMFS_COPY_BIN='fw_printenv fw_setenv head'
+RAMFS_COPY_BIN='fw_printenv fw_setenv head seq'
 RAMFS_COPY_DATA='/etc/fw_env.config /var/lock/fw_printenv.lock'
 
 xiaomi_initramfs_prepare() {
@@ -152,7 +152,8 @@ platform_check_image() {
 
 platform_pre_upgrade() {
 	case "$(board_name)" in
-	asus,rt-ax89x)
+	asus,rt-ax89x-b1|\
+	asus,rt-ax89x-b2)
 		asus_initial_setup
 		;;
 	redmi,ax6|\
@@ -180,15 +181,21 @@ platform_do_upgrade() {
 	dynalink,dl-wrx36|\
 	edimax,cax1800|\
 	netgear,rax120v2|\
+	netgear,rbr750|\
+	netgear,rbr850|\
+	netgear,rbs750|\
+	netgear,rbs850|\
 	netgear,sxr80|\
 	netgear,sxs80|\
 	netgear,wax218|\
 	netgear,wax620|\
 	netgear,wax630|\
+	zyxel,nwa110ax|\
 	zyxel,nwa210ax)
 		nand_do_upgrade "$1"
 		;;
-	asus,rt-ax89x)
+	asus,rt-ax89x-b1|\
+	asus,rt-ax89x-b2)
 		CI_UBIPART="UBI_DEV"
 		CI_KERNPART="linux"
 		CI_ROOTPART="jffs2"
@@ -292,6 +299,10 @@ platform_do_upgrade() {
 		CI_ROOTPART="rootfs"
 		CI_DATAPART="rootfs_data"
 		emmc_do_upgrade "$1"
+		;;
+	tcl,linkhub-hh500v)
+		tcl_upgrade_prepare
+		nand_do_upgrade "$1"
 		;;
 	tplink,deco-x80-5g|\
 	tplink,eap620hd-v1|\

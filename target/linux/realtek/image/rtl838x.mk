@@ -33,7 +33,7 @@ define Device/d-link_dgs-1210-10mp-f
   SOC := rtl8380
   DEVICE_MODEL := DGS-1210-10MP
   DEVICE_VARIANT := F
-  DEVICE_PACKAGES += realtek-poe
+  FEED_DEVICE_PACKAGES += realtek-poe
 endef
 TARGET_DEVICES += d-link_dgs-1210-10mp-f
 
@@ -41,7 +41,7 @@ define Device/d-link_dgs-1210-10p
   $(Device/d-link_dgs-1210)
   SOC := rtl8382
   DEVICE_MODEL := DGS-1210-10P
-  DEVICE_PACKAGES += realtek-poe
+  FEED_DEVICE_PACKAGES += realtek-poe
 endef
 TARGET_DEVICES += d-link_dgs-1210-10p
 
@@ -78,7 +78,8 @@ define Device/d-link_dgs-1210-28mp-f
   SOC := rtl8382
   DEVICE_MODEL := DGS-1210-28MP
   DEVICE_VARIANT := F
-  DEVICE_PACKAGES += realtek-poe kmod-hwmon-lm63
+  DEVICE_PACKAGES += kmod-hwmon-lm63
+  FEED_DEVICE_PACKAGES += realtek-poe
 endef
 TARGET_DEVICES += d-link_dgs-1210-28mp-f
 
@@ -87,16 +88,30 @@ define Device/d-link_dgs-1210-28p-f
   SOC := rtl8382
   DEVICE_MODEL := DGS-1210-28P
   DEVICE_VARIANT := F
-  DEVICE_PACKAGES += realtek-poe kmod-hwmon-lm63
+  DEVICE_PACKAGES += kmod-hwmon-lm63
+  FEED_DEVICE_PACKAGES += realtek-poe
 endef
 TARGET_DEVICES += d-link_dgs-1210-28p-f
+
+define Device/datto_l8
+  $(Device/uimage-rt-loader)
+  SOC := rtl8380
+  DEVICE_VENDOR := Datto
+  DEVICE_MODEL := L8
+  DEVICE_ALT0_VENDOR := Open Mesh
+  DEVICE_ALT0_MODEL := S8-L
+  FEED_DEVICE_PACKAGES += realtek-poe
+  UIMAGE_MAGIC := 0x00703400
+  IMAGE_SIZE := 13504k
+endef
+TARGET_DEVICES += datto_l8
 
 define Device/engenius_ews2910p-v1
   $(Device/engenius_ews2910p)
   SOC := rtl8380
   DEVICE_MODEL := EWS2910P
   DEVICE_VARIANT := v1
-  DEVICE_PACKAGES += realtek-poe
+  DEVICE_PACKAGES += kmod-pse-realtek-mcu-uart
   UIMAGE_MAGIC := 0x03802910
   SUPPORTED_DEVICES += engenius,ews2910p
 endef
@@ -107,6 +122,7 @@ define Device/engenius_ews2910p-v3
   SOC := rtl8380
   DEVICE_MODEL := EWS2910P
   DEVICE_VARIANT := v3
+  DEVICE_PACKAGES += kmod-pse-realtek-mcu-uart
   UIMAGE_MAGIC := 0x03010500
 endef
 TARGET_DEVICES += engenius_ews2910p-v3
@@ -123,7 +139,7 @@ define Device/hpe_1920-8g-poe-65w
   $(Device/hpe_1920)
   SOC := rtl8380
   DEVICE_MODEL := 1920-8G-PoE+ 65W (JG921A)
-  DEVICE_PACKAGES += realtek-poe
+  FEED_DEVICE_PACKAGES += realtek-poe
   H3C_DEVICE_ID := 0x00010024
 endef
 TARGET_DEVICES += hpe_1920-8g-poe-65w
@@ -133,7 +149,8 @@ define Device/hpe_1920-8g-poe-180w
   $(Device/hwmon-fan-migration)
   SOC := rtl8380
   DEVICE_MODEL := 1920-8G-PoE+ 180W (JG922A)
-  DEVICE_PACKAGES += realtek-poe kmod-hwmon-gpiofan
+  DEVICE_PACKAGES += kmod-hwmon-gpiofan
+  FEED_DEVICE_PACKAGES += realtek-poe
   H3C_DEVICE_ID := 0x00010025
   SUPPORTED_DEVICES += hpe,1920-8g-poe
 endef
@@ -160,7 +177,8 @@ define Device/hpe_1920-24g-poe-180w
   $(Device/hwmon-fan-migration)
   SOC := rtl8382
   DEVICE_MODEL := 1920-24G-PoE+ 180W (JG925A)
-  DEVICE_PACKAGES += realtek-poe kmod-hwmon-gpiofan
+  DEVICE_PACKAGES += kmod-hwmon-gpiofan
+  FEED_DEVICE_PACKAGES += realtek-poe
   H3C_DEVICE_ID := 0x00010028
 endef
 TARGET_DEVICES += hpe_1920-24g-poe-180w
@@ -170,7 +188,8 @@ define Device/hpe_1920-24g-poe-370w
   $(Device/hwmon-fan-migration)
   SOC := rtl8382
   DEVICE_MODEL := 1920-24G-PoE+ 370W (JG926A)
-  DEVICE_PACKAGES += realtek-poe kmod-hwmon-gpiofan
+  DEVICE_PACKAGES += kmod-hwmon-gpiofan
+  FEED_DEVICE_PACKAGES += realtek-poe
   H3C_DEVICE_ID := 0x00010029
 endef
 TARGET_DEVICES += hpe_1920-24g-poe-370w
@@ -250,11 +269,19 @@ define Device/netgear_gs108t-v3
 endef
 TARGET_DEVICES += netgear_gs108t-v3
 
+define Device/netgear_gs110tp-v3
+  $(Device/netgear_nge)
+  DEVICE_MODEL := GS110TP
+  DEVICE_VARIANT := v3
+  DEVICE_PACKAGES += kmod-pse-realtek-mcu-uart
+endef
+TARGET_DEVICES += netgear_gs110tp-v3
+
 define Device/netgear_gs110tpp-v1
   $(Device/netgear_nge)
   DEVICE_MODEL := GS110TPP
   DEVICE_VARIANT := v1
-  DEVICE_PACKAGES += realtek-poe
+  DEVICE_PACKAGES += kmod-pse-realtek-mcu-uart
 endef
 TARGET_DEVICES += netgear_gs110tpp-v1
 
@@ -262,7 +289,7 @@ define Device/netgear_gs110tup-v1
   $(Device/netgear_ngg)
   DEVICE_MODEL := GS110TUP
   DEVICE_VARIANT := v1
-  DEVICE_PACKAGES += realtek-poe
+  FEED_DEVICE_PACKAGES += realtek-poe
 endef
 TARGET_DEVICES += netgear_gs110tup-v1
 
@@ -279,7 +306,7 @@ define Device/netgear_gs310tp-v1
   DEVICE_MODEL := GS310TP
   DEVICE_VARIANT := v1
   UIMAGE_MAGIC := 0x4e474335
-  DEVICE_PACKAGES += realtek-poe
+  DEVICE_PACKAGES += kmod-i2c-gpio kmod-pse-realtek-mcu-i2c
 endef
 TARGET_DEVICES += netgear_gs310tp-v1
 
@@ -313,6 +340,41 @@ define Device/panasonic_m8eg-pn28080k
 endef
 TARGET_DEVICES += panasonic_m8eg-pn28080k
 
+define Device/teltonika_tsw202
+  SOC := rtl8380
+  IMAGE_SIZE := 15168k
+  DEVICE_VENDOR := Teltonika
+  DEVICE_MODEL := TSW202
+  IMAGE/sysupgrade.bin := \
+  	append-kernel | \
+	pad-to 64k | \
+	append-rootfs | \
+	pad-rootfs | \
+	check-size | \
+	append-metadata
+  SUPPORTED_DEVICES := teltonika,tsw202
+endef
+TARGET_DEVICES += teltonika_tsw202
+
+define Device/tplink_festa-fs308g-v1
+  $(Device/uimage-rt-loader)
+  SOC := rtl8380
+  KERNEL_SIZE := 6m
+  IMAGE_SIZE := 26m
+  DEVICE_VENDOR := TP-Link
+  DEVICE_MODEL := Festa FS308G
+  DEVICE_VARIANT := v1
+  UIMAGE_MAGIC := 0x83800000
+  IMAGES += recovery.bin
+  IMAGE/recovery.bin := \
+	append-kernel | \
+	pad-to 64k | \
+	append-rootfs | \
+	pad-to 64k | \
+	check-size 6m
+endef
+TARGET_DEVICES += tplink_festa-fs308g-v1
+
 define Device/tplink_sg2008p-v1
   SOC := rtl8380
   KERNEL_SIZE := 6m
@@ -323,6 +385,17 @@ define Device/tplink_sg2008p-v1
   DEVICE_PACKAGES := kmod-hwmon-tps23861
 endef
 TARGET_DEVICES += tplink_sg2008p-v1
+
+define Device/tplink_sg2008p-v3
+  SOC := rtl8380
+  KERNEL_SIZE := 6m
+  IMAGE_SIZE := 26m
+  DEVICE_VENDOR := TP-Link
+  DEVICE_MODEL := SG2008P
+  DEVICE_VARIANT := v3
+  FEED_DEVICE_PACKAGES := i2c-tools
+endef
+TARGET_DEVICES += tplink_sg2008p-v3
 
 define Device/tplink_sg2210p-v3
   SOC := rtl8380
@@ -351,10 +424,20 @@ define Device/zyxel_gs1900-10hp-a1
   DEVICE_MODEL := GS1900-10HP
   DEVICE_VARIANT := A1
   ZYXEL_VERS := AAZI
-  DEVICE_PACKAGES += realtek-poe
+  DEVICE_PACKAGES += kmod-pse-realtek-mcu-uart
   SUPPORTED_DEVICES += zyxel,gs1900-10hp
 endef
 TARGET_DEVICES += zyxel_gs1900-10hp-a1
+
+define Device/zyxel_gs1900-10hp-b1
+  $(Device/zyxel_gs1900)
+  SOC := rtl8380
+  DEVICE_MODEL := GS1900-10HP
+  DEVICE_VARIANT := B1
+  ZYXEL_VERS := AAZI
+  DEVICE_PACKAGES += kmod-pse-realtek-mcu-uart
+endef
+TARGET_DEVICES += zyxel_gs1900-10hp-b1
 
 define Device/zyxel_gs1900-16-a1
   $(Device/zyxel_gs1900)
@@ -393,7 +476,7 @@ define Device/zyxel_gs1900-8hp-a1
   DEVICE_VARIANT := A1
   ZYXEL_VERS := AAHI
   SUPPORTED_DEVICES += zyxel,gs1900-8hp-v1
-  DEVICE_PACKAGES += realtek-poe
+  DEVICE_PACKAGES += kmod-pse-realtek-mcu-uart
 endef
 TARGET_DEVICES += zyxel_gs1900-8hp-a1
 
@@ -404,9 +487,19 @@ define Device/zyxel_gs1900-8hp-b1
   DEVICE_VARIANT := B1
   ZYXEL_VERS := AAHI
   SUPPORTED_DEVICES += zyxel,gs1900-8hp-v2
-  DEVICE_PACKAGES += realtek-poe
+  DEVICE_PACKAGES += kmod-pse-realtek-mcu-uart
 endef
 TARGET_DEVICES += zyxel_gs1900-8hp-b1
+
+define Device/zyxel_gs1900-8hp-b2
+  $(Device/zyxel_gs1900)
+  SOC := rtl8380
+  DEVICE_MODEL := GS1900-8HP
+  DEVICE_VARIANT := B2
+  ZYXEL_VERS := AAHI
+  DEVICE_PACKAGES += kmod-pse-realtek-mcu-uart
+endef
+TARGET_DEVICES += zyxel_gs1900-8hp-b2
 
 define Device/zyxel_gs1900-24-a1
   $(Device/zyxel_gs1900)
@@ -418,6 +511,15 @@ define Device/zyxel_gs1900-24-a1
 endef
 TARGET_DEVICES += zyxel_gs1900-24-a1
 
+define Device/zyxel_gs1900-24-b1
+  $(Device/zyxel_gs1900)
+  SOC := rtl8382
+  DEVICE_MODEL := GS1900-24
+  DEVICE_VARIANT := B1
+  ZYXEL_VERS := AAHL
+endef
+TARGET_DEVICES += zyxel_gs1900-24-b1
+
 define Device/zyxel_gs1900-24e-a1
   $(Device/zyxel_gs1900)
   SOC := rtl8382
@@ -428,6 +530,15 @@ define Device/zyxel_gs1900-24e-a1
 endef
 TARGET_DEVICES += zyxel_gs1900-24e-a1
 
+define Device/zyxel_gs1900-24e-b1
+  $(Device/zyxel_gs1900)
+  SOC := rtl8382
+  DEVICE_MODEL := GS1900-24E
+  DEVICE_VARIANT := B1
+  ZYXEL_VERS := AAHK
+endef
+TARGET_DEVICES += zyxel_gs1900-24e-b1
+
 define Device/zyxel_gs1900-24ep-a1
   $(Device/zyxel_gs1900)
   SOC := rtl8382
@@ -435,7 +546,7 @@ define Device/zyxel_gs1900-24ep-a1
   DEVICE_VARIANT := A1
   ZYXEL_VERS := ABTO
   SUPPORTED_DEVICES += zyxel,gs1900-24ep
-  DEVICE_PACKAGES += realtek-poe
+  FEED_DEVICE_PACKAGES += realtek-poe
 endef
 TARGET_DEVICES += zyxel_gs1900-24ep-a1
 
@@ -446,7 +557,7 @@ define Device/zyxel_gs1900-24hp-a1
   DEVICE_VARIANT := A1
   ZYXEL_VERS := AAHM
   SUPPORTED_DEVICES += zyxel,gs1900-24hp-v1
-  DEVICE_PACKAGES += realtek-poe
+  FEED_DEVICE_PACKAGES += realtek-poe
 endef
 TARGET_DEVICES += zyxel_gs1900-24hp-a1
 
@@ -457,6 +568,6 @@ define Device/zyxel_gs1900-24hp-b1
   DEVICE_VARIANT := B1
   ZYXEL_VERS := ABTP
   SUPPORTED_DEVICES += zyxel,gs1900-24hp-v2
-  DEVICE_PACKAGES += realtek-poe
+  FEED_DEVICE_PACKAGES += realtek-poe
 endef
 TARGET_DEVICES += zyxel_gs1900-24hp-b1

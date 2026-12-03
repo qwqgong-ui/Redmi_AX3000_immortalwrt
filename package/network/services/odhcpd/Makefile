@@ -12,9 +12,9 @@ PKG_RELEASE:=1
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL=$(PROJECT_GIT)/project/odhcpd.git
-PKG_MIRROR_HASH:=b9bd30d14f79e34b9f3511a511ef1cd1c4541568448e91fd02ae9173f12a0b64
-PKG_SOURCE_DATE:=2026-06-29
-PKG_SOURCE_VERSION:=5d7be43f8b9dec0eb47e245cfab81108bb131273
+PKG_MIRROR_HASH:=371e6095b29f752c30dde0eaabe22f84c2c6cbd5b274bd24d1b0c41b58881704
+PKG_SOURCE_DATE:=2026-11-17
+PKG_SOURCE_VERSION:=4580970dabfb289de57fe5297c0be6f578bb30d2
 
 PKG_MAINTAINER:=Álvaro Fernández Rojas <noltari@gmail.com>
 PKG_LICENSE:=GPL-2.0
@@ -40,6 +40,7 @@ define Package/odhcpd
   $(Package/odhcpd/default)
   TITLE:=OpenWrt DHCPv4/DHCPv6/NDP/RA server
   VARIANT:=full
+  PROVIDES:=odhcpd-ipv6only
 endef
 
 define Package/odhcpd/description
@@ -54,6 +55,7 @@ define Package/odhcpd-ipv6only
   $(Package/odhcpd/default)
   TITLE:=OpenWrt DHCPv6/NDP/RA server (without DHCPv4)
   VARIANT:=ipv6only
+  DEFAULT_VARIANT:=1
   DEPENDS+=@IPV6
 endef
 
