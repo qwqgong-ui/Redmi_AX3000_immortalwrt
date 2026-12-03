@@ -1,20 +1,22 @@
 --- a/include/net/ip.h
 +++ b/include/net/ip.h
-@@ -59,6 +59,7 @@ struct inet_skb_parm {
+@@ -59,7 +59,8 @@ struct inet_skb_parm {
  #define IPSKB_L3SLAVE		BIT(7)
  #define IPSKB_NOPOLICY		BIT(8)
  #define IPSKB_MULTIPATH		BIT(9)
-+#define IPSKB_MROUTE_OFFLOAD_DEFAULT BIT(10)
+ #define IPSKB_MCROUTE		BIT(10)
++#define IPSKB_MROUTE_OFFLOAD_DEFAULT BIT(11)
  
  	u16			frag_max_size;
  };
 --- a/include/linux/ipv6.h
 +++ b/include/linux/ipv6.h
-@@ -178,6 +178,7 @@ struct inet6_skb_parm {
+@@ -179,7 +179,8 @@ struct inet6_skb_parm {
  #define IP6SKB_SEG6	      256
  #define IP6SKB_FAKEJUMBO      512
  #define IP6SKB_MULTIPATH      1024
-+#define IP6SKB_MROUTE_OFFLOAD_DEFAULT 2048
+ #define IP6SKB_MCROUTE        2048
++#define IP6SKB_MROUTE_OFFLOAD_DEFAULT 4096
  };
  
  #if defined(CONFIG_NET_L3_MASTER_DEV)

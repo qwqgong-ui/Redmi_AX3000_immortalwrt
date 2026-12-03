@@ -163,10 +163,11 @@
  					     struct list_head *br_ip_list)
 --- a/include/linux/netfilter.h
 +++ b/include/linux/netfilter.h
-@@ -92,6 +92,15 @@
+@@ -98,7 +98,16 @@
  	NF_HOOK_OP_UNDEFINED,
  	NF_HOOK_OP_NF_TABLES,
  	NF_HOOK_OP_BPF,
+ 	NF_HOOK_OP_NFT_FT,
 +	/* Bridge conntrack confirm/refragment only. M2U collapse additionally
 +	 * requires no helper/sequence adjustment and a confirmed or absent CT.
 +	 */
@@ -286,7 +287,7 @@
  
  	u32				multicast_eht_hosts_limit;
  	u32				multicast_eht_hosts_cnt;
-@@ -1011,6 +1017,27 @@
+@@ -1013,8 +1019,29 @@
  void br_mdb_notify(struct net_device *dev, struct net_bridge_mdb_entry *mp,
  		   struct net_bridge_port_group *pg, int type);
  void br_mcast_offload_config_notify(struct net_bridge *br);
@@ -311,6 +312,8 @@
 +	return false;
 +#endif
 +}
+ void br_mdb_flag_change_notify(struct net_device *dev, struct net_bridge_mdb_entry *mp,
+ 			       struct net_bridge_port_group *pg);
  void br_rtr_notify(struct net_device *dev, struct net_bridge_mcast_port *pmctx,
  		   int type);
  void br_multicast_del_pg(struct net_bridge_mdb_entry *mp,

@@ -177,7 +177,7 @@
 +
 +static void br_ip4_multicast_query_delay_expired(struct timer_list *t)
 +{
-+	struct net_bridge_mcast *brmctx = from_timer(brmctx, t,
++	struct net_bridge_mcast *brmctx = timer_container_of(brmctx, t,
 +					     ip4_other_query.delay_timer);
 +
 +	br_multicast_query_delay_expired(brmctx);
@@ -186,7 +186,7 @@
 +#if IS_ENABLED(CONFIG_IPV6)
 +static void br_ip6_multicast_query_delay_expired(struct timer_list *t)
 +{
-+	struct net_bridge_mcast *brmctx = from_timer(brmctx, t,
++	struct net_bridge_mcast *brmctx = timer_container_of(brmctx, t,
 +					     ip6_other_query.delay_timer);
 +
 +	br_multicast_query_delay_expired(brmctx);

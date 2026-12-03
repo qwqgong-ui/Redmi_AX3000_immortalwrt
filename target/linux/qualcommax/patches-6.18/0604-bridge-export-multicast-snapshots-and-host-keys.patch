@@ -109,7 +109,7 @@
  
  	struct rhashtable		mdb_hash_tbl;
  	struct rhashtable		sg_port_tbl;
-@@ -990,13 +994,14 @@ br_multicast_new_port_group(struct net_b
+@@ -998,13 +1002,14 @@ br_multicast_new_port_group(struct net_b
  			    const struct br_ip *group,
  			    struct net_bridge_port_group __rcu *next,
  			    unsigned char flags, const unsigned char *src,
@@ -122,9 +122,9 @@
  void br_mdb_notify(struct net_device *dev, struct net_bridge_mdb_entry *mp,
  		   struct net_bridge_port_group *pg, int type);
 +void br_mcast_offload_config_notify(struct net_bridge *br);
+ void br_mdb_flag_change_notify(struct net_device *dev, struct net_bridge_mdb_entry *mp,
+ 			       struct net_bridge_port_group *pg);
  void br_rtr_notify(struct net_device *dev, struct net_bridge_mcast_port *pmctx,
- 		   int type);
- void br_multicast_del_pg(struct net_bridge_mdb_entry *mp,
 @@ -1072,6 +1077,64 @@ static inline bool br_group_is_l2(const
  #define mlock_dereference(X, br) \
  	rcu_dereference_protected(X, lockdep_is_held(&br->multicast_lock))
@@ -262,10 +262,11 @@
  static bool
  br_ip4_rports_get_timer(struct net_bridge_mcast_port *pmctx,
  			unsigned long *timer)
-@@ -527,6 +583,8 @@ void br_mdb_notify(struct net_device *de
+@@ -584,7 +640,9 @@ static void __br_mdb_notify(struct net_d
  	int err = -ENOBUFS;
  
- 	br_switchdev_mdb_notify(dev, mp, pg, type);
+ 	if (notify_switchdev)
+ 		br_switchdev_mdb_notify(dev, mp, pg, type);
 +	br_mcast_offload_notify(dev, &mp->addr, pg,
 +				pg ? pg->key.port->dev->ifindex : 0, type);
  
@@ -952,7 +953,7 @@
  	return 0;
 --- a/net/bridge/br_forward.c
 +++ b/net/bridge/br_forward.c
-@@ -314,32 +314,53 @@ void br_multicast_flood(struct net_bridg
+@@ -320,34 +320,55 @@ void br_multicast_flood(struct net_bridg
  
  	while (p || rp) {
  		struct net_bridge_port *port, *lport, *rport;
@@ -996,8 +997,11 @@
  
 +ordinary:
  		prev = maybe_deliver(prev, port, skb, local_orig);
- 		if (IS_ERR(prev))
+ 		if (IS_ERR(prev)) {
+ 			reason = PTR_ERR(prev) == -ENOMEM ? SKB_DROP_REASON_NOMEM :
+ 				 SKB_DROP_REASON_NOT_SPECIFIED;
  			goto out;
+ 		}
  delivered:
 -		if ((unsigned long)lport >= (unsigned long)port)
 +		if (consume_port || rport == port) {

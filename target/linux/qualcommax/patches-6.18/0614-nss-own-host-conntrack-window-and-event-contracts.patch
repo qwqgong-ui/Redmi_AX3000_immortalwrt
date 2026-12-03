@@ -12,19 +12,6 @@ Subject: [PATCH] net: preserve NSS conntrack events and usercopy compiler contra
  };
  
  #endif /* _NF_CONNTRACK_TCP_H */
---- a/include/linux/thread_info.h
-+++ b/include/linux/thread_info.h
-@@ -205,6 +205,10 @@ static inline int arch_within_stack_fram
- #endif
- 
- #ifdef CONFIG_HARDENED_USERCOPY
-+/* This checks addresses and allocation metadata, not object contents. */
-+#if __has_attribute(__access__)
-+__attribute__((__access__(none, 1)))
-+#endif
- extern void __check_object_size(const void *ptr, unsigned long n,
- 					bool to_user);
- 
 --- a/net/bridge/br_mdb.c
 +++ b/net/bridge/br_mdb.c
 @@ -2200,6 +2200,11 @@ static int br_mcast_offload_ports(struct
