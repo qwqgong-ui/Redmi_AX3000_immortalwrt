@@ -160,9 +160,10 @@ bool nss_dp_is_in_open_state(struct net_device *netdev);
 int nss_dp_override_data_plane(struct net_device *netdev,
 			       struct nss_dp_data_plane_ops *dp_ops,
 			       struct nss_dp_data_plane_ctx *dpc);
-void nss_dp_start_data_plane(struct net_device *netdev,
-			     struct nss_dp_data_plane_ctx *dpc);
-void nss_dp_restore_data_plane(struct net_device *netdev);
+int nss_dp_start_data_plane(struct net_device *netdev,
+			    struct nss_dp_data_plane_ctx *dpc);
+int nss_dp_restore_data_plane(struct net_device *netdev);
+int nss_dp_quiesce_dma(struct net_device *netdev);
 void nss_dp_receive(struct net_device *netdev, struct sk_buff *skb,
 		    struct napi_struct *napi);
 void nss_phy_tstamp_rx_buf(void *app_data, struct sk_buff *skb);

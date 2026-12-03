@@ -829,22 +829,31 @@ EXPORT_SYMBOL(nss_dp_override_data_plane);
  * context). For a port that is down, the NETDEV_UP notifier does this
  * instead; for one without carrier, the NETDEV_CHANGE that raises it.
  */
-void nss_dp_start_data_plane(struct net_device *netdev,
-			     struct nss_dp_data_plane_ctx *dpc)
+int nss_dp_start_data_plane(struct net_device *netdev,
+			    struct nss_dp_data_plane_ctx *dpc)
 {
 	struct dwmac_nss_port *port;
+	bool need_rtnl = !rtnl_is_locked();
+	int ret = NSS_DP_SUCCESS;
 
-	rtnl_lock();
+	if (need_rtnl)
+		rtnl_lock();
 	mutex_lock(&dwmac_nss_lock);
 	port = dwmac_nss_port_by_netdev(netdev);
-	if (port && port->state == DWMAC_NSS_PORT_OVERRIDDEN) {
-		if (port->dpc != dpc)
+	if (!port) {
+		ret = NSS_DP_FAILURE;
+	} else if (port->state == DWMAC_NSS_PORT_OVERRIDDEN) {
+		if (port->dpc != dpc) {
 			netdev_warn(netdev, "qca-dwmac-nss: start with foreign dpc, ignored\n");
-		else
+			ret = NSS_DP_FAILURE;
+		} else {
 			dwmac_nss_port_start_on_link(port);
+		}
 	}
 	mutex_unlock(&dwmac_nss_lock);
-	rtnl_unlock();
+	if (need_rtnl)
+		rtnl_unlock();
+	return ret;
 }
 EXPORT_SYMBOL(nss_dp_start_data_plane);
 
@@ -853,19 +862,41 @@ EXPORT_SYMBOL(nss_dp_start_data_plane);
  * this runs, so firmware messages could only time out: host-side cleanup
  * only, and the interface is bounced to give the host its DMA back.
  */
-void nss_dp_restore_data_plane(struct net_device *netdev)
+int nss_dp_restore_data_plane(struct net_device *netdev)
 {
 	struct dwmac_nss_port *port;
+	bool need_rtnl = !rtnl_is_locked();
 
-	rtnl_lock();
+	if (need_rtnl)
+		rtnl_lock();
 	mutex_lock(&dwmac_nss_lock);
 	port = dwmac_nss_port_by_netdev(netdev);
 	if (port && port->state >= DWMAC_NSS_PORT_OVERRIDDEN)
 		dwmac_nss_port_unwind(port, DWMAC_NSS_PORT_ARMED, false, true);
 	mutex_unlock(&dwmac_nss_lock);
-	rtnl_unlock();
+	if (need_rtnl)
+		rtnl_unlock();
+	return NSS_DP_SUCCESS;
 }
 EXPORT_SYMBOL(nss_dp_restore_data_plane);
+
+int nss_dp_quiesce_dma(struct net_device *netdev)
+{
+	struct dwmac_nss_port *port;
+	bool need_rtnl = !rtnl_is_locked();
+
+	if (need_rtnl)
+		rtnl_lock();
+	mutex_lock(&dwmac_nss_lock);
+	port = dwmac_nss_port_by_netdev(netdev);
+	if (port && port->state >= DWMAC_NSS_PORT_OVERRIDDEN)
+		dwmac_nss_port_unwind(port, DWMAC_NSS_PORT_ARMED, false, false);
+	mutex_unlock(&dwmac_nss_lock);
+	if (need_rtnl)
+		rtnl_unlock();
+	return NSS_DP_SUCCESS;
+}
+EXPORT_SYMBOL(nss_dp_quiesce_dma);
 
 /*
  * N2H receive: every packet the firmware delivers for a registered
