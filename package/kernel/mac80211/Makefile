@@ -12,7 +12,7 @@ PKG_NAME:=mac80211
 
 PKG_SOURCE_VERSION:=7.2
 PKG_VERSION:=$(subst -,_,$(PKG_SOURCE_VERSION))
-PKG_RELEASE:=15
+PKG_RELEASE:=20
 PKG_LICENSE:=GPL-2.0-only
 PKG_LICENSE_FILES:=COPYING
 
@@ -37,12 +37,7 @@ PKG_CONFIG_DEPENDS:= \
 	CONFIG_PACKAGE_MAC80211_DEBUGFS \
 	CONFIG_PACKAGE_MAC80211_MESH \
 	CONFIG_PACKAGE_MAC80211_TRACING \
-	CONFIG_ATH11K_NSS_SUPPORT \
-	CONFIG_ATH11K_MEM_PROFILE_256M \
-	CONFIG_ATH11K_MEM_PROFILE_512M \
-	CONFIG_ATH11K_MEM_PROFILE_1G \
-	CONFIG_NSS_FIRMWARE_VERSION_12_2 \
-	CONFIG_PACKAGE_nss-wifi \
+	CONFIG_PACKAGE_MAC80211_NSS_SUPPORT \
 	CONFIG_PACKAGE_IWLWIFI_DEBUG \
 	CONFIG_PACKAGE_IWLWIFI_DEBUGFS \
 	CONFIG_PACKAGE_RTLWIFI_DEBUG \
@@ -52,6 +47,16 @@ SCAN_DEPS = *.mk
 include $(INCLUDE_DIR)/package.mk
 
 WMENU:=Wireless Drivers
+
+# NSS Wi-Fi offload patch sets (applied only with CONFIG_ATH11K_NSS_SUPPORT)
+NSS_PATCH:=subsys ath11k
+# What this tree carries on top of that series: the IPQ5018/QCN6122 half of
+# the wifili bring-up, the 256 MiB NSS profile and the fixes that are not in
+# patches/nss/ yet. A directory of its own, applied after the whole of
+# patches/nss/, which stays a verbatim copy of what mac80211-nss-staging
+# exports (its export tool wipes those directories). nss-extra/mesh goes
+# with patches/nss/mesh: only with CONFIG_ATH11K_NSS_MESH_SUPPORT.
+NSS_EXTRA_PATCH:=subsys ath11k
 
 define KernelPackage/mac80211/Default
   SUBMENU:=$(WMENU)
@@ -140,7 +145,8 @@ define KernelPackage/mac80211
   TITLE:=Linux 802.11 Wireless Networking Stack
   # +kmod-crypto-cmac is a runtime only dependency of net/mac80211/aes_cmac.c
   DEPENDS+= +kmod-cfg80211 +kmod-crypto-cmac +kmod-crypto-ccm +kmod-crypto-gcm +hostapd-common \
-    +ATH11K_NSS_SUPPORT:kmod-qca-nss-drv
+	+ATH11K_NSS_SUPPORT:kmod-qca-nss-drv \
+	+ATH11K_NSS_MESH_SUPPORT:kmod-qca-nss-drv-wifi-meshmgr
   FILES:= $(PKG_BUILD_DIR)/net/mac80211/mac80211.ko
   ABI_VERSION:=$(PKG_VERSION)-$(PKG_RELEASE)
   MENU:=1
@@ -148,6 +154,14 @@ endef
 
 define KernelPackage/mac80211/config
   if PACKAGE_kmod-mac80211
+
+	config PACKAGE_MAC80211_NSS_SUPPORT
+		bool "Enable NSS offload support in mac80211"
+		depends on PACKAGE_kmod-qca-nss-drv
+		default y
+		help
+		  Compile mac80211 with support for handing vifs over to the
+		  Qualcomm NSS cores (required for ath11k NSS Wi-Fi offload).
 
 	config PACKAGE_MAC80211_DEBUGFS
 		bool "Export mac80211 internals in DebugFS"
@@ -286,20 +300,11 @@ config-$(CONFIG_LEDS_TRIGGERS) += MAC80211_LEDS
 
 C_DEFINES=
 
-ifdef CONFIG_ATH11K_NSS_SUPPORT
-  IREMAP_CFLAGS+=-I$(STAGING_DIR)/usr/include/qca-nss-drv
-  C_DEFINES+=-DNSS_FIRMWARE_VERSION_12_2
-  config-y += MAC80211_NSS_SUPPORT ATH11K_NSS_SUPPORT
-  # The imported 256M profile extends the compact 512M descriptor layout.
-  config-$(CONFIG_ATH11K_MEM_PROFILE_256M) += ATH11K_MEM_PROFILE_256M ATH11K_MEM_PROFILE_512M
-  config-$(CONFIG_ATH11K_MEM_PROFILE_512M) += ATH11K_MEM_PROFILE_512M
-  config-$(CONFIG_ATH11K_MEM_PROFILE_1G) += ATH11K_MEM_PROFILE_1G
-  config-$(CONFIG_PACKAGE_MAC80211_DEBUGFS) += ATH11K_DEBUGFS_STA ATH11K_DEBUGFS_HTT_STATS
-endif
-
 ifeq ($(BUILD_VARIANT),smallbuffers)
 	C_DEFINES+= -DCONFIG_ATH10K_SMALLBUFFERS
 endif
+
+config-$(CONFIG_PACKAGE_MAC80211_NSS_SUPPORT) += MAC80211_NSS_SUPPORT
 
 MAKE_OPTS:= \
 	$(subst -C $(LINUX_DIR),-C "$(PKG_BUILD_DIR)",$(KERNEL_MAKEOPTS)) \
@@ -309,6 +314,26 @@ MAKE_OPTS:= \
 	KLIB=$(TARGET_MODULES_DIR) \
 	KERNEL_SUBLEVEL=$(lastword $(subst ., ,$(KERNEL_PATCHVER))) \
 	KBUILD_LDFLAGS_MODULE_PREREQ=
+
+# kbuild >= 6.15 ignores EXTRA_CFLAGS, and backports folds $(CFLAGS) into
+# NOSTDINC_FLAGS (Makefile.kernel), so the staged qca-nss-drv include path
+# must travel via CFLAGS.
+ifdef CONFIG_ATH11K_NSS_SUPPORT
+  # qca-nss-clients staging carries nss_wifi_meshmgr.h for the ath11k
+  # mesh offload path; the directory only exists once qca-nss-clients is
+  # staged, which the kmod-qca-nss-drv-wifi-meshmgr dependency guarantees.
+  # The 11.4 firmware line uses older wifili exception metadata: the
+  # ath11k NSS patches key the differing decode paths on
+  # CONFIG_NSS_FIRMWARE_VERSION_11_4, which kbuild does not export to
+  # external modules, so pass it explicitly.
+  # The qca-nss-drv export headers gate the struct fields the 11.4 firmware
+  # lacks on the UNPREFIXED NSS_FIRMWARE_VERSION_11_4 macro (the drv itself
+  # builds with it), so ath11k must see the same definition. 12.5 against
+  # 12.2 is not a build-time matter any more: the drv reads the line from
+  # the firmware it loaded and ath11k walks the per-peer stats through
+  # nss_wifili_peer_ctrl_stats_get() (nss-extra/ath11k/999-9973).
+  MAKE_OPTS += CFLAGS="-I$(STAGING_DIR)/usr/include/qca-nss-drv$(if $(CONFIG_ATH11K_NSS_MESH_SUPPORT), -I$(STAGING_DIR)/usr/include/qca-nss-clients)$(if $(CONFIG_NSS_FIRMWARE_VERSION_11_4), -DCONFIG_NSS_FIRMWARE_VERSION_11_4 -DNSS_FIRMWARE_VERSION_11_4)"
+endif
 
 define ConfigVars
 $(subst $(space),,$(foreach opt,$(config-$(1)),CPTCFG_$(opt)=$(1)
@@ -373,6 +398,20 @@ define Build/Patch
 	$(call PatchDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/mwl,mwl/)
 	$(call PatchDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/brcm,brcm/)
 	$(call PatchDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/rtl,rtl/)
+ifdef CONFIG_ATH11K_NSS_SUPPORT
+	$(foreach driver,$(NSS_PATCH),
+		$(call PatchDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/nss/$(driver),nss/$(driver)/)
+	)
+ifdef CONFIG_ATH11K_NSS_MESH_SUPPORT
+	$(call PatchDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/nss/mesh,nss/mesh/)
+endif
+	$(foreach driver,$(NSS_EXTRA_PATCH),
+		$(call PatchDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/nss-extra/$(driver),nss-extra/$(driver)/)
+	)
+ifdef CONFIG_ATH11K_NSS_MESH_SUPPORT
+	$(call PatchDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/nss-extra/mesh,nss-extra/mesh/)
+endif
+endif
 	$(if $(QUILT),touch $(PKG_BUILD_DIR)/.quilt_used)
 endef
 
@@ -390,6 +429,20 @@ define Quilt/Refresh/Package
 	$(call Quilt/RefreshDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/mwl,mwl/)
 	$(call Quilt/RefreshDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/brcm,brcm/)
 	$(call Quilt/RefreshDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/rtl,rtl/)
+ifdef CONFIG_ATH11K_NSS_SUPPORT
+	$(foreach driver,$(NSS_PATCH),
+		$(call Quilt/RefreshDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/nss/$(driver),nss/$(driver)/)
+	)
+ifdef CONFIG_ATH11K_NSS_MESH_SUPPORT
+	$(call Quilt/RefreshDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/nss/mesh,nss/mesh/)
+endif
+	$(foreach driver,$(NSS_EXTRA_PATCH),
+		$(call Quilt/RefreshDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/nss-extra/$(driver),nss-extra/$(driver)/)
+	)
+ifdef CONFIG_ATH11K_NSS_MESH_SUPPORT
+	$(call Quilt/RefreshDir,$(PKG_BUILD_DIR),$(PATCH_DIR)/nss-extra/mesh,nss-extra/mesh/)
+endif
+endif
 endef
 
 define Build/Compile
@@ -411,6 +464,25 @@ define Build/InstallDev
 	rm -f $(1)/usr/include/mac80211-backport/linux/module.h
 endef
 
+
+ifdef CONFIG_ATH11K_NSS_SUPPORT
+# Two flavours of the pool tuning, like the two 'nss' services. ipq50xx has
+# the values and the sequence measured on IPQ5018 boards, where nss-dwmac-up
+# runs the script once the core is up. ipq807x and ipq60xx keep the script
+# of the EDMA-NSS tree as it was: its 'nss' service runs it before the
+# radios bind and counts on it to pin the NSS clock and to leave a Wi-Fi
+# that is already up alone.
+NSS_PBUF_FLAVOUR:=$(if $(CONFIG_TARGET_qualcommax_ipq50xx),,-ppe)
+
+define KernelPackage/ath11k/install
+	$(INSTALL_DIR) $(1)/etc/init.d $(1)/etc/config $(1)/usr/bin
+	$(INSTALL_BIN) ./files/qca-nss-pbuf$(NSS_PBUF_FLAVOUR).init $(1)/etc/init.d/qca-nss-pbuf
+	$(INSTALL_DATA) ./files/pbuf$(NSS_PBUF_FLAVOUR).uci $(1)/etc/config/pbuf
+	$(INSTALL_BIN) ./files/nss_diag.sh $(1)/usr/bin/nss_diag
+	$(if $(NSS_PBUF_FLAVOUR),,$(INSTALL_DIR) $(1)/etc/uci-defaults)
+	$(if $(NSS_PBUF_FLAVOUR),,$(INSTALL_DATA) ./files/pbuf-governor.defaults $(1)/etc/uci-defaults/95_pbuf_governor)
+endef
+endif
 
 $(eval $(foreach drv,$(PKG_DRIVERS),$(call KernelPackage,$(drv))))
 $(eval $(call KernelPackage,cfg80211))

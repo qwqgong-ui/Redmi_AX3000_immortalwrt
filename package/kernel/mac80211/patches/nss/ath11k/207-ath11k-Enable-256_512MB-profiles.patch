@@ -22,7 +22,7 @@ Signed-off-by: Ramya Gnanasekar <rgnanase@codeaurora.org>
 
 --- a/drivers/net/wireless/ath/ath11k/Kconfig
 +++ b/drivers/net/wireless/ath/ath11k/Kconfig
-@@ -23,6 +23,20 @@ config ATH11K_NSS_SUPPORT
+@@ -22,6 +22,20 @@ config ATH11K_NSS_SUPPORT
  
  	  If unsure, say Y to enable NSS offload support.
  
@@ -43,100 +43,145 @@ Signed-off-by: Ramya Gnanasekar <rgnanase@codeaurora.org>
  config ATH11K_AHB
  	tristate "Atheros ath11k AHB support"
  	depends on m
---- a/drivers/net/wireless/ath/ath11k/hw.h
-+++ b/drivers/net/wireless/ath/ath11k/hw.h
-@@ -11,11 +11,29 @@
- #include "wmi.h"
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -44,6 +44,8 @@ bool ath11k_ftm_mode;
+ module_param_named(ftm_mode, ath11k_ftm_mode, bool, 0444);
+ MODULE_PARM_DESC(ftm_mode, "Boots up in factory test mode");
  
- /* Target configuration defines */
-+#ifdef CPTCFG_ATH11K_MEM_PROFILE_512M
- 
-+#define TARGET_NUM_VDEVS(ab)	8
-+#define TARGET_NUM_PEERS_PDEV(ab)	(128 + TARGET_NUM_VDEVS(ab))
-+/* Max num of stations (per radio) */
-+#define TARGET_NUM_STATIONS(ab)	128
-+#define ATH11K_QMI_TARGET_MEM_MODE	ATH11K_QMI_TARGET_MEM_MODE_512M
-+#define ATH11K_DP_TX_COMP_RING_SIZE	8192
-+#define ATH11K_DP_RXDMA_MON_STATUS_RING_SIZE	512
-+#define ATH11K_DP_RXDMA_MONITOR_BUF_RING_SIZE	128
-+#define ATH11K_DP_RXDMA_MONITOR_DST_RING_SIZE	128
-+#else
- /* Num VDEVS per radio */
--#define TARGET_NUM_VDEVS(ab)	(ab->hw_params.num_vdevs)
--
--#define TARGET_NUM_PEERS_PDEV(ab) (ab->hw_params.num_peers + TARGET_NUM_VDEVS(ab))
-+#define TARGET_NUM_VDEVS(ab)	(ab->hw_params.num_vdevs_peers[ab->qmi.target_mem_mode].num_vdevs)
-+#define TARGET_NUM_PEERS_PDEV(ab) (ab->hw_params.num_vdevs_peers[ab->qmi.target_mem_mode].num_peers + TARGET_NUM_VDEVS(ab))
-+/* Max num of stations (per radio) */
-+#define TARGET_NUM_STATIONS(ab) (ab->hw_params.num_vdevs_peers[ab->qmi.target_mem_mode].num_peers)
-+#define ATH11K_QMI_TARGET_MEM_MODE		ATH11K_QMI_TARGET_MEM_MODE_DEFAULT
-+#define ATH11K_DP_TX_COMP_RING_SIZE		32768
-+#define ATH11K_DP_RXDMA_MON_STATUS_RING_SIZE	1024
-+#define ATH11K_DP_RXDMA_MONITOR_BUF_RING_SIZE	4096
-+#define ATH11K_DP_RXDMA_MONITOR_DST_RING_SIZE	2048
-+#endif
- 
- /* Num of peers for Single Radio mode */
- #define TARGET_NUM_PEERS_SINGLE(ab) (TARGET_NUM_PEERS_PDEV(ab))
-@@ -26,9 +44,6 @@
- /* Num of peers for DBS_SBS */
- #define TARGET_NUM_PEERS_DBS_SBS(ab)	(3 * TARGET_NUM_PEERS_PDEV(ab))
- 
--/* Max num of stations (per radio) */
--#define TARGET_NUM_STATIONS(ab)	(ab->hw_params.num_peers)
--
- #define TARGET_NUM_PEERS(ab, x)	TARGET_NUM_PEERS_##x(ab)
- #define TARGET_NUM_PEER_KEYS	2
- #define TARGET_NUM_TIDS(ab, x)	(2 * TARGET_NUM_PEERS(ab, x) +	\
-@@ -231,6 +246,7 @@ struct ath11k_hw_params {
- 	u32 tx_ring_size;
- 	bool smp2p_wow_exit;
- 	bool support_fw_mac_sequence;
-+	const struct ath11k_num_vdevs_peers *num_vdevs_peers;
- 	bool support_dual_stations;
- 	bool pdev_suspend;
- };
---- a/drivers/net/wireless/ath/ath11k/qmi.h
-+++ b/drivers/net/wireless/ath/ath11k/qmi.h
-@@ -30,6 +30,12 @@
- #define ATH11K_QMI_BDF_EXT_STR_LENGTH		0x20
- #define ATH11K_QMI_FW_MEM_REQ_SEGMENT_CNT	5
- 
-+#ifdef CPTCFG_ATH11K_MEM_PROFILE_512M
-+#define ATH11K_QMI_IPQ8074_M3_DUMP_ADDRESS     0x4E800000
-+#else
-+#define ATH11K_QMI_IPQ8074_M3_DUMP_ADDRESS     0x51000000
-+#endif
++static const struct ath11k_num_vdevs_peers ath11k_vdevs_peers[];
 +
- #define QMI_WLFW_REQUEST_MEM_IND_V01		0x0035
- #define QMI_WLFW_FW_MEM_READY_IND_V01		0x0037
- #define QMI_WLFW_COLD_BOOT_CAL_DONE_IND_V01	0x003E
-@@ -43,6 +49,11 @@
- #define ATH11K_QMI_DEVICE_BAR_SIZE		0x200000
+ static struct ath11k_hw_params ath11k_hw_params[] = {
+ 	{
+ 		.hw_rev = ATH11K_HW_IPQ9574,
+@@ -180,7 +182,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.coldboot_cal_mm = true,
+ 		.coldboot_cal_ftm = true,
+ 		.cbcal_restart_fw = true,
+-		.fw_mem_mode = 0,
++		.fw_mem_mode = ATH11K_QMI_TARGET_MEM_MODE,
+ 		.num_vdevs = 16 + 1,
+ 		.num_peers = 512,
+ 		.supports_suspend = false,
+@@ -211,6 +213,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.tcl_ring_retry = true,
+ 		.tx_ring_size = DP_TCL_DATA_RING_SIZE,
+ 		.smp2p_wow_exit = false,
++		.num_vdevs_peers = ath11k_vdevs_peers,
+ 		.support_dual_stations = false,
+ 		.pdev_suspend = false,
+ 		.cfr_support = true,
+@@ -267,7 +270,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.coldboot_cal_mm = false,
+ 		.coldboot_cal_ftm = false,
+ 		.cbcal_restart_fw = true,
+-		.fw_mem_mode = 0,
++		.fw_mem_mode = ATH11K_QMI_TARGET_MEM_MODE,
+ 		.num_vdevs = 16 + 1,
+ 		.num_peers = 512,
+ 		.supports_suspend = false,
+@@ -299,6 +302,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.tx_ring_size = DP_TCL_DATA_RING_SIZE,
+ 		.smp2p_wow_exit = false,
+ 		.support_fw_mac_sequence = false,
++		.num_vdevs_peers = ath11k_vdevs_peers,
+ 		.support_dual_stations = false,
+ 		.pdev_suspend = false,
+ 		.cfr_support = false,
+@@ -357,7 +361,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.coldboot_cal_mm = false,
+ 		.coldboot_cal_ftm = false,
+ 		.cbcal_restart_fw = false,
+-		.fw_mem_mode = 0,
++		.fw_mem_mode = ATH11K_QMI_TARGET_MEM_MODE,
+ 		.num_vdevs = 4,
+ 		.num_peers = 512,
+ 		.supports_suspend = true,
+@@ -479,6 +483,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.tx_ring_size = DP_TCL_DATA_RING_SIZE,
+ 		.smp2p_wow_exit = false,
+ 		.support_fw_mac_sequence = false,
++		.num_vdevs_peers = ath11k_vdevs_peers,
+ 		.support_dual_stations = false,
+ 		.pdev_suspend = false,
+ 		.cfr_support = false,
+@@ -628,7 +633,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.coldboot_cal_mm = false,
+ 		.coldboot_cal_ftm = false,
+ 		.cbcal_restart_fw = false,
+-		.fw_mem_mode = 0,
++		.fw_mem_mode = ATH11K_QMI_TARGET_MEM_MODE,
+ 		.num_vdevs = 4,
+ 		.num_peers = 512,
+ 		.supports_suspend = true,
+@@ -717,7 +722,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.coldboot_cal_mm = true,
+ 		.coldboot_cal_ftm = true,
+ 		.cbcal_restart_fw = false,
+-		.fw_mem_mode = 0,
++		.fw_mem_mode = ATH11K_QMI_TARGET_MEM_MODE,
+ 		.num_vdevs = 3,
+ 		.num_peers = 512,
+ 		.supports_suspend = false,
+@@ -800,7 +805,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.supports_monitor = false,
+ 		.supports_sta_ps = false,
+ 		.supports_shadow_regs = false,
+-		.fw_mem_mode = 0,
++		.fw_mem_mode = ATH11K_QMI_TARGET_MEM_MODE,
+ 		.num_vdevs = 16 + 1,
+ 		.num_peers = 512,
+ 		.supports_regdb = false,
+@@ -835,6 +840,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.tx_ring_size = DP_TCL_DATA_RING_SIZE,
+ 		.smp2p_wow_exit = false,
+ 		.support_fw_mac_sequence = false,
++		.num_vdevs_peers = ath11k_vdevs_peers,
+ 		.support_dual_stations = false,
+ 		.pdev_suspend = false,
+ 		.cfr_support = false,
+@@ -983,7 +989,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.coldboot_cal_mm = false,
+ 		.coldboot_cal_ftm = false,
+ 		.cbcal_restart_fw = false,
+-		.fw_mem_mode = 0,
++		.fw_mem_mode = ATH11K_QMI_TARGET_MEM_MODE,
+ 		.num_vdevs = 4,
+ 		.num_peers = 512,
+ 		.supports_suspend = true,
+@@ -1018,6 +1024,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.tx_ring_size = DP_TCL_DATA_RING_SIZE,
+ 		.smp2p_wow_exit = false,
+ 		.support_fw_mac_sequence = true,
++		.num_vdevs_peers = ath11k_vdevs_peers,
+ 		.support_dual_stations = true,
+ 		.pdev_suspend = false,
+ 		.cfr_support = true,
+@@ -2912,6 +2919,21 @@ static int ath11k_core_pm_notify(struct
+ 	return NOTIFY_OK;
+ }
  
- struct ath11k_base;
-+enum ath11k_target_mem_mode {
-+ 	ATH11K_QMI_TARGET_MEM_MODE_DEFAULT = 0,
-+ 	ATH11K_QMI_TARGET_MEM_MODE_512M,
-+	ATH11K_QMI_TARGET_MEM_MODE_256M,
++static const struct ath11k_num_vdevs_peers ath11k_vdevs_peers[] = {
++	{
++		.num_vdevs = (16 + 1),
++		.num_peers = 512,
++	},
++	{
++		.num_vdevs = (8 + 1),
++		.num_peers = 128,
++	},
++	{
++		.num_vdevs = 8,
++		.num_peers = 128,
++	},
 +};
- 
- enum ath11k_qmi_file_type {
- 	ATH11K_QMI_FILE_TYPE_BDF_GOLDEN,
---- a/local-symbols
-+++ b/local-symbols
-@@ -161,6 +161,8 @@ ATH11K=
- ATH11K_AHB=
- ATH11K_PCI=
- ATH11K_NSS_SUPPORT=
-+ATH11K_MEM_PROFILE_256M=
-+ATH11K_MEM_PROFILE_512M=
- ATH11K_DEBUG=
- ATH11K_DEBUGFS=
- ATH11K_TRACING=
++
+ static int ath11k_core_pm_notifier_register(struct ath11k_base *ab)
+ {
+ 	ab->pm_nb.notifier_call = ath11k_core_pm_notify;
 --- a/drivers/net/wireless/ath/ath11k/core.h
 +++ b/drivers/net/wireless/ath/ath11k/core.h
-@@ -952,6 +952,11 @@ enum ath11k_pm_policy {
+@@ -967,6 +967,11 @@ enum ath11k_pm_policy {
  	ATH11K_PM_WOW,
  };
  
@@ -148,7 +193,7 @@ Signed-off-by: Ramya Gnanasekar <rgnanase@codeaurora.org>
  /* Master structure to hold the hw data which may be used in core module */
  struct ath11k_base {
  	enum ath11k_hw_rev hw_rev;
-@@ -1115,6 +1120,8 @@ struct ath11k_base {
+@@ -1129,6 +1134,8 @@ struct ath11k_base {
  
  	struct completion restart_completed;
  
@@ -159,7 +204,7 @@ Signed-off-by: Ramya Gnanasekar <rgnanase@codeaurora.org>
  		u32 data_pos;
 --- a/drivers/net/wireless/ath/ath11k/dp.h
 +++ b/drivers/net/wireless/ath/ath11k/dp.h
-@@ -207,8 +207,9 @@ struct ath11k_pdev_dp {
+@@ -206,8 +206,9 @@ struct ath11k_pdev_dp {
  #define DP_WBM_RELEASE_RING_SIZE	64
  #define DP_TCL_DATA_RING_SIZE		512
  #define DP_TCL_DATA_RING_SIZE_WCN6750	2048
@@ -170,7 +215,7 @@ Signed-off-by: Ramya Gnanasekar <rgnanase@codeaurora.org>
  #define DP_TCL_CMD_RING_SIZE		32
  #define DP_TCL_STATUS_RING_SIZE		32
  #define DP_REO_DST_RING_MAX		4
-@@ -221,9 +222,9 @@ struct ath11k_pdev_dp {
+@@ -220,9 +221,9 @@ struct ath11k_pdev_dp {
  #define DP_RXDMA_BUF_RING_SIZE		1024
  #define DP_RXDMA_REFILL_RING_SIZE	2048
  #define DP_RXDMA_ERR_DST_RING_SIZE	1024
@@ -217,139 +262,94 @@ Signed-off-by: Ramya Gnanasekar <rgnanase@codeaurora.org>
  	}
  }
  
---- a/drivers/net/wireless/ath/ath11k/core.c
-+++ b/drivers/net/wireless/ath/ath11k/core.c
-@@ -45,6 +45,8 @@ bool ath11k_ftm_mode;
- module_param_named(ftm_mode, ath11k_ftm_mode, bool, 0444);
- MODULE_PARM_DESC(ftm_mode, "Boots up in factory test mode");
+--- a/drivers/net/wireless/ath/ath11k/hw.h
++++ b/drivers/net/wireless/ath/ath11k/hw.h
+@@ -11,11 +11,29 @@
+ #include "wmi.h"
  
-+static const struct ath11k_num_vdevs_peers ath11k_vdevs_peers[];
+ /* Target configuration defines */
++#ifdef CPTCFG_ATH11K_MEM_PROFILE_512M
+ 
++#define TARGET_NUM_VDEVS(ab)	8
++#define TARGET_NUM_PEERS_PDEV(ab)	(128 + TARGET_NUM_VDEVS(ab))
++/* Max num of stations (per radio) */
++#define TARGET_NUM_STATIONS(ab)	128
++#define ATH11K_QMI_TARGET_MEM_MODE	ATH11K_QMI_TARGET_MEM_MODE_512M
++#define ATH11K_DP_TX_COMP_RING_SIZE	8192
++#define ATH11K_DP_RXDMA_MON_STATUS_RING_SIZE	512
++#define ATH11K_DP_RXDMA_MONITOR_BUF_RING_SIZE	128
++#define ATH11K_DP_RXDMA_MONITOR_DST_RING_SIZE	128
++#else
+ /* Num VDEVS per radio */
+-#define TARGET_NUM_VDEVS(ab)	(ab->hw_params.num_vdevs)
+-
+-#define TARGET_NUM_PEERS_PDEV(ab) (ab->hw_params.num_peers + TARGET_NUM_VDEVS(ab))
++#define TARGET_NUM_VDEVS(ab)	(ab->hw_params.num_vdevs_peers[ab->qmi.target_mem_mode].num_vdevs)
++#define TARGET_NUM_PEERS_PDEV(ab) (ab->hw_params.num_vdevs_peers[ab->qmi.target_mem_mode].num_peers + TARGET_NUM_VDEVS(ab))
++/* Max num of stations (per radio) */
++#define TARGET_NUM_STATIONS(ab) (ab->hw_params.num_vdevs_peers[ab->qmi.target_mem_mode].num_peers)
++#define ATH11K_QMI_TARGET_MEM_MODE		ATH11K_QMI_TARGET_MEM_MODE_DEFAULT
++#define ATH11K_DP_TX_COMP_RING_SIZE		32768
++#define ATH11K_DP_RXDMA_MON_STATUS_RING_SIZE	1024
++#define ATH11K_DP_RXDMA_MONITOR_BUF_RING_SIZE	4096
++#define ATH11K_DP_RXDMA_MONITOR_DST_RING_SIZE	2048
++#endif
+ 
+ /* Num of peers for Single Radio mode */
+ #define TARGET_NUM_PEERS_SINGLE(ab) (TARGET_NUM_PEERS_PDEV(ab))
+@@ -26,9 +44,6 @@
+ /* Num of peers for DBS_SBS */
+ #define TARGET_NUM_PEERS_DBS_SBS(ab)	(3 * TARGET_NUM_PEERS_PDEV(ab))
+ 
+-/* Max num of stations (per radio) */
+-#define TARGET_NUM_STATIONS(ab)	(ab->hw_params.num_peers)
+-
+ #define TARGET_NUM_PEERS(ab, x)	TARGET_NUM_PEERS_##x(ab)
+ #define TARGET_NUM_PEER_KEYS	2
+ #define TARGET_NUM_TIDS(ab, x)	(2 * TARGET_NUM_PEERS(ab, x) +	\
+@@ -239,6 +254,7 @@ struct ath11k_hw_params {
+ 	u32 tx_ring_size;
+ 	bool smp2p_wow_exit;
+ 	bool support_fw_mac_sequence;
++	const struct ath11k_num_vdevs_peers *num_vdevs_peers;
+ 	bool support_dual_stations;
+ 	bool pdev_suspend;
+ 	bool cfr_support;
+--- a/drivers/net/wireless/ath/ath11k/qmi.h
++++ b/drivers/net/wireless/ath/ath11k/qmi.h
+@@ -29,6 +29,12 @@
+ #define ATH11K_QMI_BDF_EXT_STR_LENGTH		0x20
+ #define ATH11K_QMI_FW_MEM_REQ_SEGMENT_CNT	5
+ 
++#ifdef CPTCFG_ATH11K_MEM_PROFILE_512M
++#define ATH11K_QMI_IPQ8074_M3_DUMP_ADDRESS     0x4E800000
++#else
++#define ATH11K_QMI_IPQ8074_M3_DUMP_ADDRESS     0x51000000
++#endif
 +
- static struct ath11k_hw_params ath11k_hw_params[] = {
- 	{
- 		.hw_rev = ATH11K_HW_IPQ8074,
-@@ -98,7 +100,7 @@ static struct ath11k_hw_params ath11k_hw
- 		.coldboot_cal_mm = true,
- 		.coldboot_cal_ftm = true,
- 		.cbcal_restart_fw = true,
--		.fw_mem_mode = 0,
-+		.fw_mem_mode = ATH11K_QMI_TARGET_MEM_MODE,
- 		.num_vdevs = 16 + 1,
- 		.num_peers = 512,
- 		.supports_suspend = false,
-@@ -130,6 +132,7 @@ static struct ath11k_hw_params ath11k_hw
- 		.tcl_ring_retry = true,
- 		.tx_ring_size = DP_TCL_DATA_RING_SIZE,
- 		.smp2p_wow_exit = false,
-+		.num_vdevs_peers = ath11k_vdevs_peers,
- 		.support_dual_stations = false,
- 		.pdev_suspend = false,
- 	},
-@@ -182,7 +185,7 @@ static struct ath11k_hw_params ath11k_hw
- 		.coldboot_cal_mm = false,
- 		.coldboot_cal_ftm = false,
- 		.cbcal_restart_fw = true,
--		.fw_mem_mode = 0,
-+		.fw_mem_mode = ATH11K_QMI_TARGET_MEM_MODE,
- 		.num_vdevs = 16 + 1,
- 		.num_peers = 512,
- 		.supports_suspend = false,
-@@ -215,6 +218,7 @@ static struct ath11k_hw_params ath11k_hw
- 		.tx_ring_size = DP_TCL_DATA_RING_SIZE,
- 		.smp2p_wow_exit = false,
- 		.support_fw_mac_sequence = false,
-+		.num_vdevs_peers = ath11k_vdevs_peers,
- 		.support_dual_stations = false,
- 		.pdev_suspend = false,
- 	},
-@@ -269,7 +273,7 @@ static struct ath11k_hw_params ath11k_hw
- 		.coldboot_cal_mm = false,
- 		.coldboot_cal_ftm = false,
- 		.cbcal_restart_fw = false,
--		.fw_mem_mode = 0,
-+		.fw_mem_mode = ATH11K_QMI_TARGET_MEM_MODE,
- 		.num_vdevs = 2 + 1,
- 		.num_peers = 512,
- 		.supports_suspend = true,
-@@ -389,6 +393,7 @@ static struct ath11k_hw_params ath11k_hw
- 		.tx_ring_size = DP_TCL_DATA_RING_SIZE,
- 		.smp2p_wow_exit = false,
- 		.support_fw_mac_sequence = false,
-+		.num_vdevs_peers = ath11k_vdevs_peers,
- 		.support_dual_stations = false,
- 		.pdev_suspend = false,
- 	},
-@@ -531,7 +536,7 @@ static struct ath11k_hw_params ath11k_hw
- 		.coldboot_cal_mm = false,
- 		.coldboot_cal_ftm = false,
- 		.cbcal_restart_fw = false,
--		.fw_mem_mode = 0,
-+		.fw_mem_mode = ATH11K_QMI_TARGET_MEM_MODE,
- 		.num_vdevs = 2 + 1,
- 		.num_peers = 512,
- 		.supports_suspend = true,
-@@ -617,7 +622,7 @@ static struct ath11k_hw_params ath11k_hw
- 		.coldboot_cal_mm = true,
- 		.coldboot_cal_ftm = true,
- 		.cbcal_restart_fw = false,
--		.fw_mem_mode = 0,
-+		.fw_mem_mode = ATH11K_QMI_TARGET_MEM_MODE,
- 		.num_vdevs = 3,
- 		.num_peers = 512,
- 		.supports_suspend = false,
-@@ -698,7 +703,7 @@ static struct ath11k_hw_params ath11k_hw
- 		.supports_monitor = false,
- 		.supports_sta_ps = false,
- 		.supports_shadow_regs = false,
--		.fw_mem_mode = 0,
-+		.fw_mem_mode = ATH11K_QMI_TARGET_MEM_MODE,
- 		.num_vdevs = 16 + 1,
- 		.num_peers = 512,
- 		.supports_regdb = false,
-@@ -733,6 +738,7 @@ static struct ath11k_hw_params ath11k_hw
- 		.tx_ring_size = DP_TCL_DATA_RING_SIZE,
- 		.smp2p_wow_exit = false,
- 		.support_fw_mac_sequence = false,
-+		.num_vdevs_peers = ath11k_vdevs_peers,
- 		.support_dual_stations = false,
- 		.pdev_suspend = false,
- 	},
-@@ -874,7 +880,7 @@ static struct ath11k_hw_params ath11k_hw
- 		.coldboot_cal_mm = false,
- 		.coldboot_cal_ftm = false,
- 		.cbcal_restart_fw = false,
--		.fw_mem_mode = 0,
-+		.fw_mem_mode = ATH11K_QMI_TARGET_MEM_MODE,
- 		.num_vdevs = 2 + 1,
- 		.num_peers = 512,
- 		.supports_suspend = true,
-@@ -910,6 +916,7 @@ static struct ath11k_hw_params ath11k_hw
- 		.tx_ring_size = DP_TCL_DATA_RING_SIZE,
- 		.smp2p_wow_exit = false,
- 		.support_fw_mac_sequence = true,
-+		.num_vdevs_peers = ath11k_vdevs_peers,
- 		.support_dual_stations = true,
- 		.pdev_suspend = false,
- 	},
-@@ -2751,6 +2758,21 @@ static int ath11k_core_pm_notify(struct
- 	return NOTIFY_OK;
- }
+ #define QMI_WLFW_REQUEST_MEM_IND_V01		0x0035
+ #define QMI_WLFW_FW_MEM_READY_IND_V01		0x0037
+ #define QMI_WLFW_COLD_BOOT_CAL_DONE_IND_V01	0x003E
+@@ -42,6 +48,11 @@
+ #define ATH11K_QMI_DEVICE_BAR_SIZE		0x200000
  
-+static const struct ath11k_num_vdevs_peers ath11k_vdevs_peers[] = {
-+	{
-+		.num_vdevs = (16 + 1),
-+		.num_peers = 512,
-+	},
-+	{
-+		.num_vdevs = (8 + 1),
-+		.num_peers = 128,
-+	},
-+	{
-+		.num_vdevs = 8,
-+		.num_peers = 128,
-+	},
+ struct ath11k_base;
++enum ath11k_target_mem_mode {
++ 	ATH11K_QMI_TARGET_MEM_MODE_DEFAULT = 0,
++ 	ATH11K_QMI_TARGET_MEM_MODE_512M,
++	ATH11K_QMI_TARGET_MEM_MODE_256M,
 +};
-+
- static int ath11k_core_pm_notifier_register(struct ath11k_base *ab)
- {
- 	ab->pm_nb.notifier_call = ath11k_core_pm_notify;
+ 
+ enum ath11k_qmi_file_type {
+ 	ATH11K_QMI_FILE_TYPE_BDF_GOLDEN,
+--- a/local-symbols
++++ b/local-symbols
+@@ -163,6 +163,8 @@ ATH11K=
+ ATH11K_AHB=
+ ATH11K_PCI=
+ ATH11K_NSS_SUPPORT=
++ATH11K_MEM_PROFILE_256M=
++ATH11K_MEM_PROFILE_512M=
+ ATH11K_DEBUG=
+ ATH11K_DEBUGFS=
+ ATH11K_TRACING=

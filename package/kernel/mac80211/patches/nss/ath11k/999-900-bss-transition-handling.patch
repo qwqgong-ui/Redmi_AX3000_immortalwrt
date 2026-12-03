@@ -1,6 +1,34 @@
+bss-transition-handling
+
+Moving the peer lists per-radio also moved the radio lookup for the HTT peer
+map/unmap events out to the T2H handler, where it lost its NULL check.
+ath11k_mac_get_ar_by_vdev_id() returns NULL once ath11k_core_halt() has cleared
+allocated_vdev_map and pdevs_active, and the T2H receive path keeps running
+then, so a peer unmap reaped afterwards dereferences NULL in softirq. Check it
+at all four call sites and drop the "&& ar" left behind in peer.c, where ar is
+now dereferenced on entry.
+
+The peer_free path in ath11k_peer_map_v2_event() unlocked base_lock a second
+time on the way out through exit:, and reached ath11k_peer_delete(), which
+takes a mutex and waits for a completion, from that same softirq. Unwind the
+peer that was just allocated and listed instead; ath11k_peer_create() then
+times out and the association is rejected.
+
+ath11k_peer_sta_kickout_event() called ath11k_dp_peer_cleanup(), which
+takes base_lock itself, with base_lock held, so the spurious kickout
+branch spun on its own lock. Drop the lock before the cleanup, keeping
+the vdev_id read under it, and initialise save_peer and sta, which are
+otherwise unset when no radio holds the peer.
+
+Link: https://github.com/qosmio/openwrt-ipq/pull/111
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+
+diff --git a/drivers/net/wireless/ath/ath11k/core.c b/drivers/net/wireless/ath/ath11k/core.c
+index efe9ea2..974ddcd 100644
 --- a/drivers/net/wireless/ath/ath11k/core.c
 +++ b/drivers/net/wireless/ath/ath11k/core.c
-@@ -2526,10 +2526,10 @@ void ath11k_core_pre_reconfigure_recover
+@@ -2602,10 +2602,10 @@ void ath11k_core_pre_reconfigure_recovery(struct ath11k_base *ab)
  		ar->monitor_vdev_id = -1;
  		clear_bit(ATH11K_FLAG_MONITOR_STARTED, &ar->monitor_flags);
  		clear_bit(ATH11K_FLAG_MONITOR_VDEV_CREATED, &ar->monitor_flags);
@@ -12,7 +40,7 @@
  
  	reinit_completion(&ab->driver_recovery);
  }
-@@ -2880,7 +2880,6 @@ struct ath11k_base *ath11k_core_alloc(st
+@@ -2953,7 +2953,6 @@ struct ath11k_base *ath11k_core_alloc(struct device *dev, size_t priv_size,
  		goto err_free_wq;
  
  	mutex_init(&ab->core_lock);
@@ -20,7 +48,7 @@
  	mutex_init(&ab->base_ast_lock);
  	spin_lock_init(&ab->base_lock);
  	mutex_init(&ab->vdev_id_11d_lock);
-@@ -2888,8 +2887,6 @@ struct ath11k_base *ath11k_core_alloc(st
+@@ -2961,8 +2960,6 @@ struct ath11k_base *ath11k_core_alloc(struct device *dev, size_t priv_size,
  	init_completion(&ab->reconfigure_complete);
  	init_completion(&ab->recovery_start);
  
@@ -29,9 +57,11 @@
  	init_waitqueue_head(&ab->wmi_ab.tx_credits_wq);
  	init_waitqueue_head(&ab->qmi.cold_boot_waitq);
  	INIT_WORK(&ab->restart_work, ath11k_core_restart);
+diff --git a/drivers/net/wireless/ath/ath11k/core.h b/drivers/net/wireless/ath/ath11k/core.h
+index 96d65db..f24fbea 100644
 --- a/drivers/net/wireless/ath/ath11k/core.h
 +++ b/drivers/net/wireless/ath/ath11k/core.h
-@@ -756,9 +756,22 @@ struct ath11k {
+@@ -760,9 +760,22 @@ struct ath11k {
  			iftype[NUM_NL80211_BANDS][NUM_NL80211_IFTYPES];
  	} mac;
  
@@ -54,7 +84,7 @@
  	u32 min_tx_power;
  	u32 max_tx_power;
  	u32 txpower_limit_2g;
-@@ -839,6 +852,9 @@ struct ath11k {
+@@ -843,6 +856,9 @@ struct ath11k {
  	struct work_struct wmi_mgmt_tx_work;
  	struct sk_buff_head wmi_mgmt_tx_queue;
  
@@ -64,7 +94,7 @@
  	struct ath11k_wow wow;
  	struct completion target_suspend;
  	bool target_suspend_ack;
-@@ -1051,19 +1067,7 @@ struct ath11k_base {
+@@ -1059,19 +1075,7 @@ struct ath11k_base {
  	struct ath11k_hal_reg_capabilities_ext hal_reg_cap[MAX_RADIOS];
  	unsigned long long free_vdev_map;
  
@@ -82,9 +112,9 @@
 -	struct list_head peers;
 -	wait_queue_head_t peer_mapping_wq;
  	u8 mac_addr[ETH_ALEN];
- 	int userpd_id;
  	int irq_num[ATH11K_IRQ_NUM_MAX];
-@@ -1462,4 +1466,36 @@ static inline const char *ath11k_bus_str
+ 	struct ath11k_ext_irq_grp ext_irq_grp[ATH11K_EXT_IRQ_GRP_NUM_MAX];
+@@ -1469,4 +1473,36 @@ static inline const char *ath11k_bus_str(enum ath11k_bus bus)
  
  void ath11k_core_pm_notifier_unregister(struct ath11k_base *ab);
  
@@ -121,9 +151,11 @@
 +}
 +
  #endif /* _CORE_H_ */
+diff --git a/drivers/net/wireless/ath/ath11k/debugfs_htt_stats.c b/drivers/net/wireless/ath/ath11k/debugfs_htt_stats.c
+index 731f3ca..9c28fea 100644
 --- a/drivers/net/wireless/ath/ath11k/debugfs_htt_stats.c
 +++ b/drivers/net/wireless/ath/ath11k/debugfs_htt_stats.c
-@@ -4162,7 +4162,7 @@ void htt_print_peer_ctrl_path_txrx_stats
+@@ -4161,7 +4161,7 @@ void htt_print_peer_ctrl_path_txrx_stats_tlv(const void *tag_buf,
  	stats_req->buf_len = len;
  }
  
@@ -132,7 +164,7 @@
  					  u16 tag, u16 len, const void *tag_buf,
  					  void *user_data)
  {
-@@ -4592,7 +4592,7 @@ void ath11k_debugfs_htt_ext_stats_handle
+@@ -4591,7 +4591,7 @@ void ath11k_debugfs_htt_ext_stats_handler(struct ath11k_base *ab,
  	spin_unlock_bh(&ar->debug.htt_stats.lock);
  
  	len = FIELD_GET(HTT_T2H_EXT_STATS_INFO1_LENGTH, msg->info1);
@@ -141,9 +173,11 @@
  				     ath11k_dbg_htt_ext_stats_parse,
  				     stats_req);
  	if (ret)
+diff --git a/drivers/net/wireless/ath/ath11k/dp.c b/drivers/net/wireless/ath/ath11k/dp.c
+index c656deb..7d2a962 100644
 --- a/drivers/net/wireless/ath/ath11k/dp.c
 +++ b/drivers/net/wireless/ath/ath11k/dp.c
-@@ -29,7 +29,7 @@ void ath11k_dp_peer_cleanup(struct ath11
+@@ -27,7 +27,7 @@ void ath11k_dp_peer_cleanup(struct ath11k *ar, int vdev_id, const u8 *addr)
  	/* TODO: Any other peer specific DP cleanup */
  
  	spin_lock_bh(&ab->base_lock);
@@ -152,7 +186,7 @@
  	if (!peer) {
  		ath11k_warn(ab, "failed to lookup peer %pM on vdev %d\n",
  			    addr, vdev_id);
-@@ -91,7 +91,7 @@ int ath11k_dp_peer_setup(struct ath11k *
+@@ -88,7 +88,7 @@ int ath11k_dp_peer_setup(struct ath11k *ar, int vdev_id, const u8 *addr)
  peer_clean:
  	spin_lock_bh(&ab->base_lock);
  
@@ -161,9 +195,11 @@
  	if (!peer) {
  		ath11k_warn(ab, "failed to find the peer to del rx tid\n");
  		spin_unlock_bh(&ab->base_lock);
+diff --git a/drivers/net/wireless/ath/ath11k/dp_rx.c b/drivers/net/wireless/ath/ath11k/dp_rx.c
+index cc911b2..7c5d64e 100644
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -564,7 +564,7 @@ static int ath11k_dp_rxdma_pdev_buf_setu
+@@ -545,7 +545,7 @@ static int ath11k_dp_rxdma_pdev_buf_setup(struct ath11k *ar)
  	int i;
  
  	/* RXDMA BUF ring is offloaded to NSS */
@@ -172,7 +208,7 @@
  		ath11k_dp_rxdma_ring_buf_setup(ar, rx_ring, HAL_RXDMA_BUF);
  
  	if (ar->ab->hw_params.rxdma1_enable) {
-@@ -1120,17 +1120,17 @@ static int ath11k_peer_rx_tid_reo_update
+@@ -1103,17 +1103,17 @@ static int ath11k_peer_rx_tid_reo_update(struct ath11k *ar,
  	return 0;
  }
  
@@ -194,7 +230,7 @@
  		goto unlock_exit;
  	}
  
-@@ -1138,14 +1138,14 @@ static void ath11k_dp_rx_tid_mem_free(st
+@@ -1121,14 +1121,14 @@ static void ath11k_dp_rx_tid_mem_free(struct ath11k_base *ab,
  	if (!rx_tid->active)
  		goto unlock_exit;
  
@@ -211,7 +247,7 @@
  }
  
  /* Sends WMI config to filter packets to route packets to WBM release ring */
-@@ -1185,7 +1185,7 @@ int ath11k_peer_rx_tid_setup(struct ath1
+@@ -1168,7 +1168,7 @@ int ath11k_peer_rx_tid_setup(struct ath11k *ar, const u8 *peer_mac, int vdev_id,
  
  	spin_lock_bh(&ab->base_lock);
  
@@ -220,7 +256,7 @@
  	if (!peer) {
  		ath11k_warn(ab, "failed to find the peer %pM to set up rx tid\n",
  			    peer_mac);
-@@ -1258,7 +1258,7 @@ int ath11k_peer_rx_tid_setup(struct ath1
+@@ -1241,7 +1241,7 @@ int ath11k_peer_rx_tid_setup(struct ath11k *ar, const u8 *peer_mac, int vdev_id,
  	if (ret) {
  		ath11k_warn(ar->ab, "failed to setup rx reorder queue for peer %pM tid %d: %d\n",
  			    peer_mac, tid, ret);
@@ -229,7 +265,7 @@
  	}
  
  	return ret;
-@@ -1294,7 +1294,7 @@ int ath11k_dp_rx_ampdu_stop(struct ath11
+@@ -1277,7 +1277,7 @@ int ath11k_dp_rx_ampdu_stop(struct ath11k_vif *arvif,
  
  	spin_lock_bh(&ab->base_lock);
  
@@ -238,7 +274,7 @@
  	if (!peer) {
  		ath11k_warn(ab, "failed to find the peer to stop rx aggregation\n");
  		spin_unlock_bh(&ab->base_lock);
-@@ -1371,7 +1371,7 @@ int ath11k_dp_peer_rx_pn_replay_config(s
+@@ -1354,7 +1354,7 @@ int ath11k_dp_peer_rx_pn_replay_config(struct ath11k_vif *arvif,
  
  	spin_lock_bh(&ab->base_lock);
  
@@ -247,7 +283,7 @@
  	if (!peer) {
  		ath11k_warn(ab, "failed to find the peer to configure pn replay detection\n");
  		spin_unlock_bh(&ab->base_lock);
-@@ -1416,7 +1416,7 @@ static inline int ath11k_get_ppdu_user_i
+@@ -1399,7 +1399,7 @@ static inline int ath11k_get_ppdu_user_index(struct htt_ppdu_stats *ppdu_stats,
  	return -EINVAL;
  }
  
@@ -256,46 +292,7 @@
  					   u16 tag, u16 len, const void *ptr,
  					   void *data)
  {
-@@ -1548,10 +1548,9 @@ static int ath11k_htt_tlv_ppdu_stats_par
- 	return 0;
- }
- 
--static void ath11k_dp_ppdu_stats_flush_tlv_parse(struct ath11k_base *ab,
-+static void ath11k_dp_ppdu_stats_flush_tlv_parse(struct ath11k_base *ab, struct ath11k *ar,
- 					  struct htt_ppdu_stats_cmpltn_flush *msg)
- {
--	struct ath11k *ar;
- 	struct ieee80211_sta *sta;
- 	struct ath11k_sta *arsta;
- 	struct ath11k_peer *peer = NULL;
-@@ -1564,7 +1563,7 @@ static void ath11k_dp_ppdu_stats_flush_t
- 	rcu_read_lock();
- 
- 	spin_lock_bh(&ab->base_lock);
--	peer = ath11k_peer_find_by_id(ab, msg->sw_peer_id);
-+	peer = ath11k_peer_find_by_id(ar, msg->sw_peer_id);
- 	if (!peer)
- 		goto exit;
- 
-@@ -1593,7 +1592,7 @@ exit:
- 	rcu_read_unlock();
- }
- 
--static int ath11k_htt_tlv_ppdu_soc_stats_parse(struct ath11k_base *ab,
-+static int ath11k_htt_tlv_ppdu_soc_stats_parse(struct ath11k_base *ab, struct ath11k *ar,
- 					       u16 tag, u16 len, const void *ptr,
- 					       void *data)
- {
-@@ -1604,7 +1603,7 @@ static int ath11k_htt_tlv_ppdu_soc_stats
- 				    len, tag);
- 			return -EINVAL;
- 		}
--		ath11k_dp_ppdu_stats_flush_tlv_parse(ab, (struct htt_ppdu_stats_cmpltn_flush *)ptr);
-+		ath11k_dp_ppdu_stats_flush_tlv_parse(ab, ar, (struct htt_ppdu_stats_cmpltn_flush *)ptr);
- 		break;
- 	default:
- 		break;
-@@ -1700,7 +1699,7 @@ ath11k_update_per_peer_tx_stats(struct a
+@@ -1624,7 +1624,7 @@ ath11k_update_per_peer_tx_stats(struct ath11k *ar,
  
  	rcu_read_lock();
  	spin_lock_bh(&ab->base_lock);
@@ -304,7 +301,7 @@
  
  	if (!peer || !peer->sta) {
  		spin_unlock_bh(&ab->base_lock);
-@@ -1853,8 +1852,8 @@ void ath11k_copy_to_bar(struct ath11k_pe
+@@ -1773,8 +1773,8 @@ void ath11k_copy_to_bar(struct ath11k_peer *peer,
  	peer->delayba_flag = false;
  }
  
@@ -315,22 +312,7 @@
  				       const void *ptr, void *data),
  			   void *data)
  {
-@@ -1870,7 +1869,7 @@ int ath11k_dp_htt_tlv_iter(struct ath11k
- 	}
- 	while (len > 0) {
- 		if (len < sizeof(*tlv)) {
--			ath11k_err(ab, "htt tlv parse failure at byte %zd (%zu bytes left, %zu expected)\n",
-+			ath11k_err(ar->ab, "htt tlv parse failure at byte %zd (%zu bytes left, %zu expected)\n",
- 				   ptr - begin, len, sizeof(*tlv));
- 			return -EINVAL;
- 		}
-@@ -1881,12 +1880,12 @@ int ath11k_dp_htt_tlv_iter(struct ath11k
- 		len -= sizeof(*tlv);
- 
- 		if (tlv_len > len) {
--			ath11k_err(ab, "htt tlv parse failure of tag %hu at byte %zd (%zu bytes left, %hu expected)\n",
-+			ath11k_err(ar->ab, "htt tlv parse failure of tag %hu at byte %zd (%zu bytes left, %hu expected)\n",
- 				   tlv_tag, ptr - begin, len, tlv_len);
+@@ -1806,7 +1806,7 @@ int ath11k_dp_htt_tlv_iter(struct ath11k_base *ab, const void *ptr, size_t len,
  			return -EINVAL;
  		}
  
@@ -339,34 +321,7 @@
  		if (ret == -ENOMEM)
  			return ret;
  
-@@ -1913,7 +1912,7 @@ ath11k_dp_rx_ppdu_stats_update_tx_comp_s
- 
- 	lockdep_assert_held(&ar->data_lock);
- 
--	if (!ar->ab->nss.mesh_nss_offload_enabled)
-+	if (!ab->nss.mesh_nss_offload_enabled)
- 		return;
- 
- 	ath11k_htt_update_ppdu_stats(ar, &ppdu_info->ppdu_stats);
-@@ -1924,7 +1923,7 @@ ath11k_dp_rx_ppdu_stats_update_tx_comp_s
- 		usr_stats = &ppdu_info->ppdu_stats.user_stats[i];
- 		peer_id = usr_stats->peer_id;
- 		spin_lock_bh(&ab->base_lock);
--		peer = ath11k_peer_find_by_id(ab, peer_id);
-+		peer = ath11k_peer_find_by_id(ar, peer_id);
- 		if (!peer) {
- 			spin_unlock_bh(&ab->base_lock);
- 			continue;
-@@ -1978,7 +1977,7 @@ static int ath11k_htt_pull_ppdu_stats(st
- 	ppdu_id = msg->ppdu_id;
- 
- 	if (pdev_id == 0) {
--		ret = ath11k_dp_htt_tlv_iter(ab, msg->data, len,
-+		ret = ath11k_dp_htt_tlv_iter(ab, ar, msg->data, len,
- 					     ath11k_htt_tlv_ppdu_soc_stats_parse,
- 					     NULL);
- 		if (ret)
-@@ -2004,7 +2003,7 @@ static int ath11k_htt_pull_ppdu_stats(st
+@@ -1852,7 +1852,7 @@ static int ath11k_htt_pull_ppdu_stats(struct ath11k_base *ab,
  	}
  
  	ppdu_info->ppdu_id = ppdu_id;
@@ -375,7 +330,7 @@
  				     ath11k_htt_tlv_ppdu_stats_parse,
  				     (void *)ppdu_info);
  	if (ret) {
-@@ -2020,7 +2019,7 @@ static int ath11k_htt_pull_ppdu_stats(st
+@@ -1868,7 +1868,7 @@ static int ath11k_htt_pull_ppdu_stats(struct ath11k_base *ab,
  		for (i = 0; i < ppdu_info->ppdu_stats.common.num_users; i++) {
  			peer_id = ppdu_info->ppdu_stats.user_stats[i].peer_id;
  			spin_lock_bh(&ab->base_lock);
@@ -384,7 +339,7 @@
  			if (!peer) {
  				spin_unlock_bh(&ab->base_lock);
  				continue;
-@@ -2040,7 +2039,7 @@ static int ath11k_htt_pull_ppdu_stats(st
+@@ -1888,7 +1888,7 @@ static int ath11k_htt_pull_ppdu_stats(struct ath11k_base *ab,
  		for (i = 0; i < ppdu_info->bar_num_users; i++) {
  			peer_id = ppdu_info->ppdu_stats.user_stats[i].peer_id;
  			spin_lock_bh(&ab->base_lock);
@@ -393,7 +348,7 @@
  			if (!peer) {
  				spin_unlock_bh(&ab->base_lock);
  				continue;
-@@ -2145,6 +2144,7 @@ void ath11k_dp_htt_htc_t2h_msg_handler(s
+@@ -1987,6 +1987,7 @@ void ath11k_dp_htt_htc_t2h_msg_handler(struct ath11k_base *ab,
  				       struct sk_buff *skb)
  {
  	struct ath11k_dp *dp = &ab->dp;
@@ -401,25 +356,37 @@
  	struct htt_resp_msg *resp = (struct htt_resp_msg *)skb->data;
  	enum htt_t2h_msg_type type = FIELD_GET(HTT_T2H_MSG_TYPE, *(u32 *)resp);
  	u16 peer_id;
-@@ -2175,7 +2175,10 @@ void ath11k_dp_htt_htc_t2h_msg_handler(s
+@@ -2017,7 +2018,16 @@ void ath11k_dp_htt_htc_t2h_msg_handler(struct ath11k_base *ab,
  					 resp->peer_map_ev.info1);
  		ath11k_dp_get_mac_addr(resp->peer_map_ev.mac_addr_l32,
  				       peer_mac_h16, mac_addr);
 -		ath11k_peer_map_event(ab, vdev_id, peer_id, mac_addr, 0, 0);
 +		rcu_read_lock();
 +		ar = ath11k_mac_get_ar_by_vdev_id(ab, vdev_id);
++		if (!ar) {
++			ath11k_warn(ab, "htt peer event %d for unknown vdev id %d\n",
++				    type, vdev_id);
++			rcu_read_unlock();
++			break;
++		}
 +		ath11k_peer_map_event(ar, vdev_id, peer_id, mac_addr, 0, 0);
 +		rcu_read_unlock();
  		break;
  	case HTT_T2H_MSG_TYPE_PEER_MAP2:
  		vdev_id = FIELD_GET(HTT_T2H_PEER_MAP_INFO_VDEV_ID,
-@@ -2192,17 +2195,27 @@ void ath11k_dp_htt_htc_t2h_msg_handler(s
+@@ -2034,17 +2044,39 @@ void ath11k_dp_htt_htc_t2h_msg_handler(struct ath11k_base *ab,
  				       resp->peer_map_ev.info1);
  		is_wds = FIELD_GET(HTT_T2H_PEER_MAP_INFO2_NEXT_HOP_M,
  				   resp->peer_map_ev.info2);
 -		ath11k_peer_map_v2_event(ab, vdev_id, peer_id, mac_addr, ast_hash,
 +		rcu_read_lock();
 +		ar = ath11k_mac_get_ar_by_vdev_id(ab, vdev_id);
++		if (!ar) {
++			ath11k_warn(ab, "htt peer event %d for unknown vdev id %d\n",
++				    type, vdev_id);
++			rcu_read_unlock();
++			break;
++		}
 +		ath11k_peer_map_v2_event(ar, vdev_id, peer_id, mac_addr, ast_hash,
  				         hw_peer_id, is_wds);
 +		rcu_read_unlock();
@@ -432,6 +399,12 @@
 +				    resp->peer_unmap_ev.info);
 +		rcu_read_lock();
 +		ar = ath11k_mac_get_ar_by_vdev_id(ab, vdev_id);
++		if (!ar) {
++			ath11k_warn(ab, "htt peer event %d for unknown vdev id %d\n",
++				    type, vdev_id);
++			rcu_read_unlock();
++			break;
++		}
 +		ath11k_peer_unmap_event(ar, peer_id);
 +		rcu_read_unlock();
  		break;
@@ -443,19 +416,25 @@
  		peer_mac_h16 = FIELD_GET(HTT_T2H_PEER_UNMAP_INFO1_MAC_ADDR_H16,
  					 resp->peer_unmap_ev.info1);
  		ath11k_dp_get_mac_addr(resp->peer_map_ev.mac_addr_l32,
-@@ -2211,7 +2224,10 @@ void ath11k_dp_htt_htc_t2h_msg_handler(s
+@@ -2053,7 +2085,16 @@ void ath11k_dp_htt_htc_t2h_msg_handler(struct ath11k_base *ab,
  				   resp->peer_unmap_ev.info1);
  		free_wds_count = FIELD_GET(HTT_T2H_PEER_UNMAP_INFO3_WDS_FREE_COUNT,
  					   resp->peer_unmap_ev.info3);
 -		ath11k_peer_unmap_v2_event(ab, peer_id, mac_addr, is_wds, free_wds_count);
 +		rcu_read_lock();
 +		ar = ath11k_mac_get_ar_by_vdev_id(ab, vdev_id);
++		if (!ar) {
++			ath11k_warn(ab, "htt peer event %d for unknown vdev id %d\n",
++				    type, vdev_id);
++			rcu_read_unlock();
++			break;
++		}
 +		ath11k_peer_unmap_v2_event(ar, peer_id, mac_addr, is_wds, free_wds_count);
 +		rcu_read_unlock();
  		break;
  	case HTT_T2H_MSG_TYPE_PPDU_STATS_IND:
  		ath11k_htt_pull_ppdu_stats(ab, skb);
-@@ -2866,24 +2882,24 @@ static void ath11k_dp_rx_h_undecap(struc
+@@ -2706,24 +2747,24 @@ static void ath11k_dp_rx_h_undecap(struct ath11k *ar, struct sk_buff *msdu,
  }
  
  static struct ath11k_peer *
@@ -486,7 +465,7 @@
  	return peer;
  }
  
-@@ -2928,7 +2944,7 @@ static bool ath11k_dp_rx_check_fast_rx(s
+@@ -2767,7 +2808,7 @@ static bool ath11k_dp_rx_check_fast_rx(struct ath11k *ar,
  		return false;
  
  	/* check if the msdu needs to be bridged to our connected peer */
@@ -495,7 +474,7 @@
  
  	if (f_peer && f_peer != peer)
  		return false;
-@@ -2967,7 +2983,7 @@ static void ath11k_dp_rx_h_mpdu(struct a
+@@ -2806,7 +2847,7 @@ static void ath11k_dp_rx_h_mpdu(struct ath11k *ar,
  	}
  
  	spin_lock_bh(&ar->ab->base_lock);
@@ -504,7 +483,7 @@
  	if (peer) {
  		/* If the pkt is a valid IP packet and peer supports
  		 * fast rx, deliver directly to net, also note that
-@@ -3195,7 +3211,7 @@ static void ath11k_dp_rx_deliver_msdu(st
+@@ -3034,7 +3075,7 @@ static void ath11k_dp_rx_deliver_msdu(struct ath11k *ar, struct napi_struct *nap
  		decap = ath11k_dp_rx_h_msdu_start_decap_type(ar->ab, rxcb->rx_desc);
  
  	spin_lock_bh(&ar->ab->base_lock);
@@ -513,16 +492,7 @@
  	if (peer && peer->sta)
  		pubsta = peer->sta;
  	spin_unlock_bh(&ar->ab->base_lock);
-@@ -3718,7 +3734,7 @@ static void ath11k_dp_rx_update_user_sta
- 	if (user_stats->ast_index == 0 || user_stats->ast_index == 0xFFFF)
- 		return;
- 
--	peer = ath11k_peer_find_by_ast(ar->ab, user_stats->ast_index);
-+	peer = ath11k_peer_find_by_ast(ar, user_stats->ast_index);
- 
- 	if (peer == NULL) {
- 		if (!ar->ab->nss.enabled)
-@@ -4193,7 +4209,7 @@ int ath11k_peer_rx_frag_setup(struct ath
+@@ -3920,7 +3961,7 @@ int ath11k_peer_rx_frag_setup(struct ath11k *ar, const u8 *peer_mac, int vdev_id
  
  	spin_lock_bh(&ab->base_lock);
  
@@ -531,7 +501,7 @@
  	if (!peer) {
  		ath11k_warn(ab, "failed to find the peer to set up fragment info\n");
  		spin_unlock_bh(&ab->base_lock);
-@@ -4649,7 +4665,7 @@ static int ath11k_dp_rx_frag_h_mpdu(stru
+@@ -4339,7 +4380,7 @@ static int ath11k_dp_rx_frag_h_mpdu(struct ath11k *ar,
  		return -EINVAL;
  
  	spin_lock_bh(&ab->base_lock);
@@ -540,7 +510,7 @@
  	if (!peer) {
  		ath11k_warn(ab, "failed to find the peer to de-fragment received fragment peer_id %d\n",
  			    peer_id);
-@@ -4711,7 +4727,7 @@ static int ath11k_dp_rx_frag_h_mpdu(stru
+@@ -4401,7 +4442,7 @@ static int ath11k_dp_rx_frag_h_mpdu(struct ath11k *ar,
  	timer_delete_sync(&rx_tid->frag_timer);
  	spin_lock_bh(&ab->base_lock);
  
@@ -549,7 +519,7 @@
  	if (!peer)
  		goto err_frags_cleanup;
  
-@@ -6401,7 +6417,7 @@ int ath11k_dp_rx_process_mon_status(stru
+@@ -6060,7 +6101,7 @@ int ath11k_dp_rx_process_mon_status(struct ath11k_base *ab, int mac_id,
  			trace_ath11k_htt_rxdesc(ar, skb->data, log_type, rx_buf_sz);
  
  		ppdu_info->peer_id = HAL_INVALID_PEERID;
@@ -558,7 +528,7 @@
  
  		if (test_bit(ATH11K_FLAG_MONITOR_STARTED, &ar->monitor_flags) &&
  		    pmon->mon_ppdu_status == DP_PPDU_STATUS_START &&
-@@ -6436,7 +6452,7 @@ int ath11k_dp_rx_process_mon_status(stru
+@@ -6083,7 +6124,7 @@ int ath11k_dp_rx_process_mon_status(struct ath11k_base *ab, int mac_id,
  
  		rcu_read_lock();
  		spin_lock_bh(&ab->base_lock);
@@ -567,12 +537,14 @@
  
  		if (!peer || !peer->sta) {
  			ath11k_dbg(ab, ATH11K_DBG_DATA,
+diff --git a/drivers/net/wireless/ath/ath11k/dp_rx.h b/drivers/net/wireless/ath/ath11k/dp_rx.h
+index 8ed8776..f9d84cd 100644
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.h
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.h
-@@ -130,8 +130,8 @@ int ath11k_dp_rxbufs_replenish(struct at
+@@ -127,8 +127,8 @@ int ath11k_dp_rxbufs_replenish(struct ath11k_base *ab, int mac_id,
+ 			       struct dp_rxdma_ring *rx_ring,
  			       int req_entries,
-  			       enum hal_rx_buf_return_buf_manager mgr,
- 			       u32 *buf_id);
+ 			       enum hal_rx_buf_return_buf_manager mgr);
 -int ath11k_dp_htt_tlv_iter(struct ath11k_base *ab, const void *ptr, size_t len,
 -			   int (*iter)(struct ath11k_base *ar, u16 tag, u16 len,
 +int ath11k_dp_htt_tlv_iter(struct ath11k_base *ab, struct ath11k *ar, const void *ptr, size_t len,
@@ -580,9 +552,11 @@
  				       const void *ptr, void *data),
  			   void *data);
  int ath11k_dp_rx_process_mon_rings(struct ath11k_base *ab, int mac_id,
+diff --git a/drivers/net/wireless/ath/ath11k/dp_tx.c b/drivers/net/wireless/ath/ath11k/dp_tx.c
+index 9b4e10e..cdc4853 100644
 --- a/drivers/net/wireless/ath/ath11k/dp_tx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
-@@ -476,7 +476,7 @@ ath11k_dp_tx_htt_tx_complete_buf(struct
+@@ -490,7 +490,7 @@ ath11k_dp_tx_htt_tx_complete_buf(struct ath11k_base *ab,
  	}
  
  	spin_lock_bh(&ab->base_lock);
@@ -591,7 +565,7 @@
  	if (!peer || !peer->sta) {
  		ath11k_dbg(ab, ATH11K_DBG_DATA,
  			   "dp_tx: failed to find the peer with peer_id %d\n",
-@@ -574,7 +574,7 @@ void ath11k_dp_tx_update_txcompl(struct
+@@ -586,7 +586,7 @@ void ath11k_dp_tx_update_txcompl(struct ath11k *ar, struct hal_tx_status *ts)
  	int ret;
  
  	spin_lock_bh(&ab->base_lock);
@@ -600,7 +574,7 @@
  	if (!peer || !peer->sta) {
  		ath11k_dbg(ab, ATH11K_DBG_DP_TX,
  			   "failed to find the peer by id %u\n", ts->peer_id);
-@@ -793,7 +793,7 @@ static void ath11k_dp_tx_complete_msdu(s
+@@ -804,7 +804,7 @@ static void ath11k_dp_tx_complete_msdu(struct ath11k *ar,
  	}
  
  	spin_lock_bh(&ab->base_lock);
@@ -609,6 +583,8 @@
  	if (unlikely(!peer || !peer->sta)) {
  		ath11k_dbg(ab, ATH11K_DBG_DATA,
  			   "dp_tx: failed to find the peer with peer_id %d\n",
+diff --git a/drivers/net/wireless/ath/ath11k/hal_rx.c b/drivers/net/wireless/ath/ath11k/hal_rx.c
+index da0b2a3..cc0c09b 100644
 --- a/drivers/net/wireless/ath/ath11k/hal_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/hal_rx.c
 @@ -9,7 +9,6 @@
@@ -619,7 +595,7 @@
  
  static void ath11k_hal_reo_set_desc_hdr(struct hal_desc_header *hdr,
  					u8 owner, u8 buffer_type, u32 magic)
-@@ -876,7 +875,7 @@ static u16 ath11k_hal_rx_mpduinfo_get_pe
+@@ -872,7 +871,7 @@ static u16 ath11k_hal_rx_mpduinfo_get_peerid(struct ath11k_base *ab,
  }
  
  static enum hal_rx_mon_status
@@ -628,7 +604,7 @@
  				   struct hal_rx_mon_ppdu_info *ppdu_info,
  				   u32 tlv_tag, u8 *tlv_data, u32 userid)
  {
-@@ -1499,7 +1498,7 @@ ath11k_hal_rx_parse_mon_status_tlv(struc
+@@ -1486,7 +1485,7 @@ ath11k_hal_rx_parse_mon_status_tlv(struct ath11k_base *ab,
  	case HAL_PHYRX_RSSI_LEGACY: {
  		int i;
  		bool db2dbm = test_bit(WMI_TLV_SERVICE_HW_DB2DBM_CONVERSION_SUPPORT,
@@ -637,7 +613,8 @@
  		struct hal_rx_phyrx_rssi_legacy_info *rssi =
  			(struct hal_rx_phyrx_rssi_legacy_info *)tlv_data;
  		u32 reception_type = 0;
-@@ -1542,8 +1541,8 @@ ath11k_hal_rx_parse_mon_status_tlv(struc
+@@ -1528,9 +1527,9 @@ ath11k_hal_rx_parse_mon_status_tlv(struct ath11k_base *ab,
+ 		struct hal_rx_mpdu_info *mpdu_info =
  				(struct hal_rx_mpdu_info *)tlv_data;
  
 -		ppdu_info->peer_id = ath11k_hal_rx_mpduinfo_get_peerid(ab, mpdu_info);
@@ -648,7 +625,7 @@
  
  		break;
  	}
-@@ -1574,7 +1573,7 @@ ath11k_hal_rx_parse_mon_status_tlv(struc
+@@ -1558,7 +1557,7 @@ ath11k_hal_rx_parse_mon_status_tlv(struct ath11k_base *ab,
  }
  
  enum hal_rx_mon_status
@@ -657,7 +634,7 @@
  			       struct hal_rx_mon_ppdu_info *ppdu_info,
  			       struct sk_buff *skb)
  {
-@@ -1600,7 +1599,7 @@ ath11k_hal_rx_parse_mon_status(struct at
+@@ -1584,7 +1583,7 @@ ath11k_hal_rx_parse_mon_status(struct ath11k_base *ab,
  		if (tlv_tag == HAL_RX_PPDU_END)
  			tlv_len = sizeof(struct hal_rx_rxpcu_classification_overview);
  
@@ -666,9 +643,11 @@
  								tlv_tag, ptr, tlv_userid);
  		ptr += tlv_len;
  		ptr = PTR_ALIGN(ptr, HAL_TLV_ALIGN);
+diff --git a/drivers/net/wireless/ath/ath11k/hal_rx.h b/drivers/net/wireless/ath/ath11k/hal_rx.h
+index d1efdbf..e8d740d 100644
 --- a/drivers/net/wireless/ath/ath11k/hal_rx.h
 +++ b/drivers/net/wireless/ath/ath11k/hal_rx.h
-@@ -559,7 +559,7 @@ void
+@@ -542,7 +542,7 @@ void
  ath11k_hal_rx_sw_mon_ring_buf_paddr_get(void *rx_desc,
  					struct hal_sw_mon_ring_entries *sw_mon_ent);
  enum hal_rx_mon_status
@@ -677,9 +656,11 @@
  			       struct hal_rx_mon_ppdu_info *ppdu_info,
  			       struct sk_buff *skb);
  
+diff --git a/drivers/net/wireless/ath/ath11k/mac.c b/drivers/net/wireless/ath/ath11k/mac.c
+index e9bcc9d..ff8b8bd 100644
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -343,7 +343,7 @@ enum nl80211_he_gi ath11k_mac_he_gi_to_n
+@@ -344,7 +344,7 @@ enum nl80211_he_gi ath11k_mac_he_gi_to_nl80211_he_gi(u8 sgi)
  	return ret;
  }
  
@@ -688,7 +669,7 @@
  				   struct ath11k_vif *ap_vlan_arvif,
  				   struct ieee80211_sta *sta);
  
-@@ -929,17 +929,17 @@ void ath11k_mac_peer_cleanup_all(struct
+@@ -929,17 +929,17 @@ void ath11k_mac_peer_cleanup_all(struct ath11k *ar)
  
  	lockdep_assert_held(&ar->conf_mutex);
  
@@ -710,7 +691,7 @@
  
  	ar->num_peers = 0;
  	ar->num_stations = 0;
-@@ -3218,7 +3218,7 @@ static void ath11k_bss_assoc(struct ieee
+@@ -3227,7 +3227,7 @@ static void ath11k_bss_assoc(struct ieee80211_hw *hw,
  
  	spin_lock_bh(&ar->ab->base_lock);
  
@@ -719,7 +700,7 @@
  	if (peer && peer->is_authorized)
  		is_auth = true;
  
-@@ -4380,7 +4380,7 @@ static int ath11k_clear_peer_keys(struct
+@@ -4510,7 +4510,7 @@ static int ath11k_clear_peer_keys(struct ath11k_vif *arvif,
  	lockdep_assert_held(&ar->conf_mutex);
  
  	spin_lock_bh(&ab->base_lock);
@@ -728,7 +709,7 @@
  	if (!peer) {
  		spin_unlock_bh(&ab->base_lock);
  		return -ENOENT;
-@@ -4418,7 +4418,7 @@ static int ath11k_set_group_keys(struct
+@@ -4548,7 +4548,7 @@ static int ath11k_set_group_keys(struct ath11k_vif *arvif)
  	struct ath11k_peer *peer;
  
  	spin_lock_bh(&ab->base_lock);
@@ -737,7 +718,7 @@
  	spin_unlock_bh(&ab->base_lock);
  
  	if (!peer)
-@@ -4531,7 +4531,7 @@ static int ath11k_mac_op_set_key(struct
+@@ -4661,7 +4661,7 @@ static int ath11k_mac_op_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
  	 * we already hold conf_mutex. we just make sure its there now.
  	 */
  	spin_lock_bh(&ab->base_lock);
@@ -746,7 +727,7 @@
  
  	/* flush the fragments cache during key (re)install to
  	 * ensure all frags in the new frag list belong to the same key.
-@@ -4681,7 +4681,7 @@ static int ath11k_mac_op_set_key(struct
+@@ -4811,7 +4811,7 @@ static int ath11k_mac_op_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
  	}
  
  	spin_lock_bh(&ab->base_lock);
@@ -755,7 +736,7 @@
  
  	/* TODO: Check if vdev specific security cfg is mandatory */
  	ret = ath11k_nss_vdev_set_cmd(arvif, ATH11K_NSS_WIFI_VDEV_SECURITY_TYPE_CMD, key->cipher);
-@@ -4712,7 +4712,7 @@ static int ath11k_mac_op_set_key(struct
+@@ -4842,7 +4842,7 @@ static int ath11k_mac_op_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
  		list_for_each_entry_safe(dyn_vlan_cfg, tmp, &ap_vlan_arvif->dyn_vlan_cfg, cfg_list) {
  			struct ieee80211_sta *vlan_sta = dyn_vlan_cfg->sta;
  
@@ -764,7 +745,7 @@
  			if (ret)
  				ath11k_warn(ar->ab, "failed to cfg dyn vlan for peer %pM: %d\n",
  					    vlan_sta->addr, ret);
-@@ -5322,7 +5322,7 @@ static void ath11k_sta_set_4addr_wk(stru
+@@ -5452,7 +5452,7 @@ static void ath11k_sta_set_4addr_wk(struct work_struct *wk)
  	vif = ap_vlan_arvif->vif;
  
  	spin_lock_bh(&ab->base_lock);
@@ -773,7 +754,7 @@
  	if (!wds_peer) {
  		spin_unlock_bh(&ab->base_lock);
  		ath11k_warn(ab, "mac sta use 4addr failed to find peer %pM\n",
-@@ -5548,7 +5548,7 @@ static void ath11k_mac_op_sta_rc_update(
+@@ -5678,7 +5678,7 @@ static void ath11k_mac_op_sta_rc_update(struct ieee80211_hw *hw,
  
  	spin_lock_bh(&ar->ab->base_lock);
  
@@ -782,7 +763,7 @@
  	if (!peer) {
  		spin_unlock_bh(&ar->ab->base_lock);
  		ath11k_warn(ar->ab, "mac sta rc update failed to find peer %pM on vdev %i\n",
-@@ -8634,7 +8634,7 @@ ath11k_mac_op_assign_vif_chanctx(struct
+@@ -8944,7 +8944,7 @@ ath11k_mac_op_assign_vif_chanctx(struct ieee80211_hw *hw,
  	if (ab->hw_params.vdev_start_delay &&
  	    arvif->vdev_type != WMI_VDEV_TYPE_AP &&
  	    arvif->vdev_type != WMI_VDEV_TYPE_MONITOR &&
@@ -791,7 +772,7 @@
  		memcpy(&arvif->chanctx, ctx, sizeof(*ctx));
  		ret = 0;
  		goto out;
-@@ -8710,7 +8710,7 @@ ath11k_mac_op_unassign_vif_chanctx(struc
+@@ -9020,7 +9020,7 @@ ath11k_mac_op_unassign_vif_chanctx(struct ieee80211_hw *hw,
  	if (ab->hw_params.vdev_start_delay &&
  	    arvif->vdev_type == WMI_VDEV_TYPE_MONITOR) {
  		spin_lock_bh(&ab->base_lock);
@@ -800,7 +781,7 @@
  		spin_unlock_bh(&ab->base_lock);
  		if (peer)
  			ath11k_peer_delete(ar, arvif->vdev_id, ar->mac_addr);
-@@ -9303,7 +9303,7 @@ ath11k_mac_validate_vht_he_fixed_rate_se
+@@ -9613,7 +9613,7 @@ ath11k_mac_validate_vht_he_fixed_rate_settings(struct ath11k *ar, enum nl80211_b
  
  	rcu_read_lock();
  	spin_lock_bh(&ar->ab->base_lock);
@@ -809,7 +790,7 @@
  		if (peer->sta) {
  			deflink = &peer->sta->deflink;
  
-@@ -10314,26 +10314,26 @@ static int ath11k_mac_station_remove(str
+@@ -10482,26 +10482,26 @@ static int ath11k_mac_station_remove(struct ath11k *ar,
  	return ret;
  }
  
@@ -843,7 +824,7 @@
  			    sta->addr, ret);
  		return ret;
  	}
-@@ -10383,20 +10383,20 @@ static int ath11k_mac_op_sta_state(struc
+@@ -10551,20 +10551,20 @@ static int ath11k_mac_op_sta_state(struct ieee80211_hw *hw,
  			ath11k_warn(ar->ab, "Failed to remove station: %pM for VDEV: %d\n",
  				    sta->addr, arvif->vdev_id);
  
@@ -865,19 +846,19 @@
  		spin_unlock_bh(&ar->ab->base_lock);
 -		mutex_unlock(&ar->ab->tbl_mtx_lock);
 +		mutex_unlock(&ar->tbl_mtx_lock);
+ 
+ 		ath11k_cfr_decrement_peer_count(ar, arsta);
  	} else if (old_state == IEEE80211_STA_AUTH &&
- 		   new_state == IEEE80211_STA_ASSOC &&
- 		   (vif->type == NL80211_IFTYPE_AP ||
-@@ -10427,7 +10427,7 @@ static int ath11k_mac_op_sta_state(struc
+@@ -10595,7 +10595,7 @@ static int ath11k_mac_op_sta_state(struct ieee80211_hw *hw,
  		   new_state == IEEE80211_STA_AUTHORIZED) {
  		spin_lock_bh(&ar->ab->base_lock);
  
 -		peer = ath11k_peer_find(ar->ab, arvif->vdev_id, sta->addr);
 +		peer = ath11k_peer_find(ar, arvif->vdev_id, sta->addr);
- 		if (peer)
+ 		if (peer) {
  			peer->is_authorized = true;
- 
-@@ -10464,7 +10464,7 @@ static int ath11k_mac_op_sta_state(struc
+ 			/* set_key authorizes a peer in NSS only when it installs a key */
+@@ -10635,7 +10635,7 @@ static int ath11k_mac_op_sta_state(struct ieee80211_hw *hw,
  					list_add_tail(&ar_dyn_vlan_cfg->cfg_list, &arvif->dyn_vlan_cfg);
  				}
  			} else {
@@ -886,7 +867,7 @@
  				if (ret)
  					ath11k_warn(ar->ab, "failed to cfg dyn vlan for peer %pM: %d\n",
  						    sta->addr, ret);
-@@ -10497,7 +10497,7 @@ static int ath11k_mac_op_sta_state(struc
+@@ -10668,7 +10668,7 @@ static int ath11k_mac_op_sta_state(struct ieee80211_hw *hw,
  		   new_state == IEEE80211_STA_ASSOC) {
  
  		spin_lock_bh(&ar->ab->base_lock);
@@ -895,7 +876,7 @@
  		if (peer)
  			peer->is_authorized = false;
  		spin_unlock_bh(&ar->ab->base_lock);
-@@ -10505,7 +10505,7 @@ static int ath11k_mac_op_sta_state(struc
+@@ -10676,7 +10676,7 @@ static int ath11k_mac_op_sta_state(struct ieee80211_hw *hw,
  		   new_state == IEEE80211_STA_ASSOC) {
  		spin_lock_bh(&ar->ab->base_lock);
  
@@ -904,7 +885,7 @@
  		if (peer)
  			peer->is_authorized = false;
  
-@@ -10921,9 +10921,9 @@ void ath11k_mac_unregister(struct ath11k
+@@ -11067,9 +11067,9 @@ void ath11k_mac_unregister(struct ath11k_base *ab)
  			continue;
  
  		__ath11k_mac_unregister(ar);
@@ -915,7 +896,7 @@
  }
  
  static int __ath11k_mac_register(struct ath11k *ar)
-@@ -11207,15 +11207,15 @@ int ath11k_mac_register(struct ath11k_ba
+@@ -11349,15 +11349,15 @@ int ath11k_mac_register(struct ath11k_base *ab)
  	ab->cc_freq_hz = IPQ8074_CC_FREQ_HERTZ;
  	ab->free_vdev_map = (1LL << (ab->num_radios * TARGET_NUM_VDEVS(ab))) - 1;
  
@@ -934,7 +915,7 @@
  		if (ab->pdevs_macaddr_valid) {
  			ether_addr_copy(ar->mac_addr, pdev->mac_addr);
  		} else {
-@@ -11243,9 +11243,9 @@ err_cleanup:
+@@ -11385,9 +11385,9 @@ err_cleanup:
  		pdev = &ab->pdevs[i];
  		ar = pdev->ar;
  		__ath11k_mac_unregister(ar);
@@ -945,7 +926,7 @@
  
  	return ret;
  }
-@@ -11289,9 +11289,12 @@ int ath11k_mac_allocate(struct ath11k_ba
+@@ -11431,9 +11431,12 @@ int ath11k_mac_allocate(struct ath11k_base *ab)
  		ar->num_rx_chains = get_num_chains(pdev->cap.rx_chain_mask);
  
  		pdev->ar = ar;
@@ -958,18 +939,20 @@
  		mutex_init(&ar->conf_mutex);
  		init_completion(&ar->vdev_setup_done);
  		init_completion(&ar->vdev_delete_done);
+diff --git a/drivers/net/wireless/ath/ath11k/nss.c b/drivers/net/wireless/ath/ath11k/nss.c
+index 56481b6..33dcf3f 100644
 --- a/drivers/net/wireless/ath/ath11k/nss.c
 +++ b/drivers/net/wireless/ath/ath11k/nss.c
-@@ -143,7 +143,7 @@ static void ath11k_nss_get_peer_stats(st
+@@ -112,7 +112,7 @@ static void ath11k_nss_get_peer_stats(struct ath11k_base *ab, struct nss_wifili_
  {
  	struct ath11k_peer *peer;
  	struct nss_wifili_peer_ctrl_stats *pstats = NULL;
 -	int i, j;
 +	int i, j, i2;
- 	u64 tx_packets, tx_bytes, tx_dropped = 0;
+ 	u64 tx_packets, tx_bytes, tx_dropped;
  	u64 rx_packets, rx_bytes, rx_dropped;
  
-@@ -156,7 +156,13 @@ static void ath11k_nss_get_peer_stats(st
+@@ -126,7 +126,13 @@ static void ath11k_nss_get_peer_stats(struct ath11k_base *ab, struct nss_wifili_
  		rcu_read_lock();
  		spin_lock_bh(&ab->base_lock);
  
@@ -984,7 +967,7 @@
  		if (!peer || !peer->sta) {
  			ath11k_dbg(ab, ATH11K_DBG_NSS, "nss wifili: unable to find peer %d\n", pstats->peer_id);
  			spin_unlock_bh(&ab->base_lock);
-@@ -278,28 +284,28 @@ static void ath11k_nss_tx_encap_raw(stru
+@@ -263,25 +269,25 @@ static void ath11k_nss_peer_buf_put(struct ath11k_base *ab,
  static void ath11k_nss_peer_mem_free(struct ath11k_base *ab, u32 peer_id)
  {
  	struct ath11k_peer *peer;
@@ -1008,16 +991,11 @@
 +		if (!peer)
 +			continue;
  
--	dma_unmap_single(ab->dev, peer->nss.paddr,
--			 WIFILI_NSS_PEER_BYTE_SIZE, DMA_FROM_DEVICE);
-+		dma_unmap_single(ab->dev, peer->nss.paddr,
-+				 WIFILI_NSS_PEER_BYTE_SIZE, DMA_FROM_DEVICE);
- 
--	kfree(peer->nss.vaddr);
+-	ath11k_nss_peer_buf_put(ab, peer);
 -	if (peer->nss.nss_stats) {
 -		kfree(peer->nss.nss_stats);
 -		peer->nss.nss_stats = NULL;
-+		kfree(peer->nss.vaddr);
++		ath11k_nss_peer_buf_put(ab, peer);
 +		if (peer->nss.nss_stats) {
 +			kfree(peer->nss.nss_stats);
 +			peer->nss.nss_stats = NULL;
@@ -1029,7 +1007,7 @@
  	spin_unlock_bh(&ab->base_lock);
  
  	ath11k_dbg(ab, ATH11K_DBG_NSS, "nss peer %d mem freed\n", peer_id);
-@@ -420,6 +426,7 @@ void ath11k_nss_wifili_event_receive(str
+@@ -396,6 +402,7 @@ void ath11k_nss_wifili_event_receive(struct ath11k_base *ab, struct nss_wifili_m
  void ath11k_nss_process_mic_error(struct ath11k_base *ab, struct sk_buff *skb)
  {
  	struct ath11k_vif *arvif;
@@ -1037,7 +1015,7 @@
  	struct ath11k_peer *peer = NULL;
  	struct hal_rx_desc *desc = (struct hal_rx_desc *)skb->data;
  	struct wireless_dev *wdev;
-@@ -427,6 +434,7 @@ void ath11k_nss_process_mic_error(struct
+@@ -403,6 +410,7 @@ void ath11k_nss_process_mic_error(struct ath11k_base *ab, struct sk_buff *skb)
  	u8 peer_addr[ETH_ALEN];
  	u8 ucast_keyidx, mcast_keyidx;
  	bool is_mcbc;
@@ -1045,7 +1023,7 @@
  
  	if (!ath11k_dp_rx_h_msdu_end_first_msdu(ab, desc))
  		goto fail;
-@@ -435,7 +443,13 @@ void ath11k_nss_process_mic_error(struct
+@@ -411,7 +419,13 @@ void ath11k_nss_process_mic_error(struct ath11k_base *ab, struct sk_buff *skb)
  	peer_id = ath11k_dp_rx_h_mpdu_start_peer_id(ab, desc);
  
  	spin_lock_bh(&ab->base_lock);
@@ -1060,7 +1038,7 @@
  	if (!peer) {
  		ath11k_info(ab, "ath11k_nss:peer not found");
  		spin_unlock_bh(&ab->base_lock);
-@@ -604,7 +618,7 @@ static int ath11k_nss_undecap_raw(struct
+@@ -609,7 +623,7 @@ static int ath11k_nss_undecap_raw(struct ath11k_vif *arvif, struct sk_buff *skb,
  
  	spin_lock_bh(&ab->base_lock);
  
@@ -1069,7 +1047,7 @@
  	if (!peer) {
  		ath11k_warn(ab, "peer not found for raw/nwifi undecap, drop this packet\n");
  		spin_unlock_bh(&ab->base_lock);
-@@ -646,16 +660,48 @@ static int ath11k_nss_undecap_nwifi(stru
+@@ -651,16 +665,48 @@ static int ath11k_nss_undecap_nwifi(struct ath11k_vif *arvif, struct sk_buff *sk
  	return 0;
  }
  
@@ -1120,7 +1098,7 @@
  
  	if (!ta_peer) {
  		spin_unlock_bh(&ab->base_lock);
-@@ -666,7 +712,32 @@ static void ath11k_nss_wds_type_rx(struc
+@@ -671,7 +717,32 @@ static void ath11k_nss_wds_type_rx(struct ath11k *ar, struct net_device *dev,
  		   ta_peer->addr);
  
  	if (addr4_valid) {
@@ -1154,7 +1132,7 @@
  		if (!is_sa_valid) {
  			ath11k_peer_add_ast(ar, ta_peer, src_mac,
  					    ATH11K_AST_TYPE_WDS);
-@@ -749,7 +820,7 @@ static void ath11k_nss_vdev_spl_receive_
+@@ -754,7 +825,7 @@ static void ath11k_nss_vdev_spl_receive_ext_wdsdata(struct ath11k_vif *arvif,
  
  	switch (wds_type) {
  		case NSS_WIFI_VDEV_WDS_TYPE_RX:
@@ -1163,7 +1141,7 @@
  					       addr4_valid, peer_id);
  			break;
  		case NSS_WIFI_VDEV_WDS_TYPE_MEC:
-@@ -774,7 +845,7 @@ static bool ath11k_nss_vdev_data_receive
+@@ -779,7 +850,7 @@ static bool ath11k_nss_vdev_data_receive_mec_check(struct ath11k *ar,
  		   src_mac);
  
  	spin_lock_bh(&ab->base_lock);
@@ -1172,7 +1150,7 @@
  
  	if (ast_entry && ast_entry->type == ATH11K_AST_TYPE_MEC) {
  		spin_unlock_bh(&ab->base_lock);
-@@ -880,7 +951,7 @@ ath11k_nss_vdev_special_data_receive(str
+@@ -904,7 +975,7 @@ ath11k_nss_vdev_special_data_receive(struct net_device *dev, struct sk_buff *skb
  			addr4_metadata = &wifi_metadata->metadata.addr4_metadata;
  
  			spin_lock_bh(&ab->base_lock);
@@ -1181,7 +1159,7 @@
  			if (!ta_peer) {
  				spin_unlock_bh(&ab->base_lock);
  				dev_kfree_skb_any(skb);
-@@ -3488,7 +3559,7 @@ void ath11k_nss_update_sta_stats(struct
+@@ -2070,7 +2141,7 @@ void ath11k_nss_update_sta_stats(struct ath11k_vif *arvif,
  		return;
  
  	spin_lock_bh(&ab->base_lock);
@@ -1190,7 +1168,7 @@
  	if (!peer) {
  		ath11k_dbg(ab, ATH11K_DBG_NSS, "sta stats: unable to find peer %pM\n",
  					sta->addr);
-@@ -3645,7 +3716,7 @@ void ath11k_nss_update_sta_rxrate(struct
+@@ -2227,7 +2298,7 @@ void ath11k_nss_update_sta_rxrate(struct hal_rx_mon_ppdu_info *ppdu_info,
  	peer->nss.nss_stats->rxrate.bw = ath11k_mac_bw_to_mac80211_bw(ppdu_info->bw);
  }
  
@@ -1199,7 +1177,7 @@
  {
  	struct nss_wifili_peer_msg *peer_msg;
  	struct nss_wifili_msg *wlmsg = NULL;
-@@ -3654,29 +3725,29 @@ int ath11k_nss_peer_delete(struct ath11k
+@@ -2236,29 +2307,29 @@ int ath11k_nss_peer_delete(struct ath11k_base *ab, u32 vdev_id, const u8 *addr)
  	nss_tx_status_t status;
  	int ret;
  
@@ -1237,7 +1215,7 @@
  		ret = -ENOMEM;
  		goto free_peer;
  	}
-@@ -3688,27 +3759,27 @@ int ath11k_nss_peer_delete(struct ath11k
+@@ -2270,27 +2341,27 @@ int ath11k_nss_peer_delete(struct ath11k_base *ab, u32 vdev_id, const u8 *addr)
  
  	msg_cb = (nss_wifili_msg_callback_t)ath11k_nss_wifili_event_receive;
  
@@ -1270,7 +1248,7 @@
  
  	kfree(wlmsg);
  
-@@ -3718,20 +3789,20 @@ int ath11k_nss_peer_delete(struct ath11k
+@@ -2300,18 +2371,18 @@ int ath11k_nss_peer_delete(struct ath11k_base *ab, u32 vdev_id, const u8 *addr)
  	 */
  	ret = wait_for_completion_timeout(&peer->nss.complete,
  					  msecs_to_jiffies(ATH11K_NSS_MSG_TIMEOUT_MS));
@@ -1282,10 +1260,8 @@
  	return 0;
  
  free_peer:
--	dma_unmap_single(ab->dev, peer->nss.paddr,
-+	dma_unmap_single(ar->ab->dev, peer->nss.paddr,
- 		 WIFILI_NSS_PEER_BYTE_SIZE, DMA_FROM_DEVICE);
- 	kfree(peer->nss.vaddr);
+-	ath11k_nss_peer_buf_put(ab, peer);
++	ath11k_nss_peer_buf_put(ar->ab, peer);
  	if (peer->nss.nss_stats) {
  		kfree(peer->nss.nss_stats);
  		peer->nss.nss_stats = NULL;
@@ -1295,7 +1271,7 @@
  	return ret;
  }
  
-@@ -4470,10 +4541,11 @@ static int ath11k_nss_init(struct ath11k
+@@ -3002,10 +3073,11 @@ static int ath11k_nss_init(struct ath11k_base *ab)
  		ath11k_warn(ab, "timeout while waiting for nss init msg response\n");
  		goto unregister;
  	}
@@ -1309,17 +1285,11 @@
  
  	kfree(wlmsg);
  
-@@ -4583,6 +4655,7 @@ int ath11k_nss_pdev_init(struct ath11k_b
- 	 * for messages related to vdev/radio
- 	 */
- 	ar->nss.if_num = radio_if_num;
-+	spin_lock_init(&ar->nss.dump_lock);
- 
- 	/* No callbacks are registered for radio specific events/data */
- 	ar->nss.ctx = nss_register_wifili_radio_if((u32)radio_if_num, NULL,
+diff --git a/drivers/net/wireless/ath/ath11k/nss.h b/drivers/net/wireless/ath/ath11k/nss.h
+index 28e3cc7..0cafda3 100644
 --- a/drivers/net/wireless/ath/ath11k/nss.h
 +++ b/drivers/net/wireless/ath/ath11k/nss.h
-@@ -285,7 +285,7 @@ int ath11k_nss_vdev_create(struct ath11k
+@@ -229,7 +229,7 @@ int ath11k_nss_vdev_create(struct ath11k_vif *arvif);
  void ath11k_nss_vdev_delete(struct ath11k_vif *arvif);
  int ath11k_nss_vdev_up(struct ath11k_vif *arvif);
  int ath11k_nss_vdev_down(struct ath11k_vif *arvif);
@@ -1328,7 +1298,7 @@
  int ath11k_nss_set_peer_authorize(struct ath11k *ar, u16 peer_id);
  int ath11k_nss_peer_create(struct ath11k *ar, struct ath11k_peer *peer);
  void ath11k_nss_peer_stats_enable(struct ath11k *ar);
-@@ -395,7 +395,7 @@ static inline int ath11k_nss_vdev_down(s
+@@ -316,7 +316,7 @@ static inline int ath11k_nss_vdev_down(struct ath11k_vif *arvif)
  	return 0;
  }
  
@@ -1337,6 +1307,8 @@
  					 const u8 *addr)
  {
  	return 0;
+diff --git a/drivers/net/wireless/ath/ath11k/peer.c b/drivers/net/wireless/ath/ath11k/peer.c
+index cffe026..437beb0 100644
 --- a/drivers/net/wireless/ath/ath11k/peer.c
 +++ b/drivers/net/wireless/ath/ath11k/peer.c
 @@ -9,14 +9,14 @@
@@ -1357,7 +1329,7 @@
  		if (peer->peer_id != peer_id)
  			continue;
  
-@@ -26,14 +26,14 @@ static struct ath11k_peer *ath11k_peer_f
+@@ -26,14 +26,14 @@ static struct ath11k_peer *ath11k_peer_find_list_by_id(struct ath11k_base *ab,
  	return NULL;
  }
  
@@ -1375,7 +1347,7 @@
  		if (peer->vdev_id != vdev_id)
  			continue;
  		if (!ether_addr_equal(peer->addr, addr))
-@@ -45,63 +45,31 @@ struct ath11k_peer *ath11k_peer_find(str
+@@ -45,63 +45,31 @@ struct ath11k_peer *ath11k_peer_find(struct ath11k_base *ab, int vdev_id,
  	return NULL;
  }
  
@@ -1433,23 +1405,6 @@
  	return NULL;
  }
  
--struct ath11k_peer *ath11k_peer_find_by_ast(struct ath11k_base *ab,
-+struct ath11k_peer *ath11k_peer_find_by_ast(struct ath11k *ar,
- 					   int ast_hash)
- {
- 	struct ath11k_peer *peer;
- 
--	lockdep_assert_held(&ab->base_lock);
-+	lockdep_assert_held(&ar->ab->base_lock);
- 
--	list_for_each_entry(peer, &ab->peers, list)
-+	list_for_each_entry(peer, &ar->peers, list)
- 		if (ast_hash == peer->ast_hash)
- 			return peer;
- 
-@@ -109,13 +77,13 @@ struct ath11k_peer *ath11k_peer_find_by_
- }
- 
  #ifdef CPTCFG_ATH11K_NSS_SUPPORT
 -struct ath11k_ast_entry *ath11k_peer_ast_find_by_peer(struct ath11k_base *ab,
 +struct ath11k_ast_entry *ath11k_peer_ast_find_by_peer(struct ath11k *ar,
@@ -1463,7 +1418,7 @@
  
  	list_for_each_entry(ast_entry, &peer->ast_entry_list, ase_list)
  		if (ether_addr_equal(ast_entry->addr, addr))
-@@ -124,15 +92,15 @@ struct ath11k_ast_entry *ath11k_peer_ast
+@@ -110,15 +78,15 @@ struct ath11k_ast_entry *ath11k_peer_ast_find_by_peer(struct ath11k_base *ab,
  	return NULL;
  }
  
@@ -1482,7 +1437,7 @@
  		list_for_each_entry(ast_entry, &peer->ast_entry_list, ase_list)
  			if (ether_addr_equal(ast_entry->addr, addr))
  				return ast_entry;
-@@ -149,7 +117,7 @@ struct ath11k_ast_entry *ath11k_peer_ast
+@@ -135,7 +103,7 @@ struct ath11k_ast_entry *ath11k_peer_ast_find_by_pdev_idx(struct ath11k *ar,
  
  	lockdep_assert_held(&ab->base_lock);
  
@@ -1491,7 +1446,7 @@
  		list_for_each_entry(ast_entry, &peer->ast_entry_list, ase_list)
  			if (ether_addr_equal(ast_entry->addr, addr) &&
  			    ast_entry->pdev_idx == ar->pdev_idx)
-@@ -186,7 +154,7 @@ void ath11k_peer_ast_wds_wmi_wk(struct w
+@@ -172,7 +140,7 @@ void ath11k_peer_ast_wds_wmi_wk(struct work_struct *wk)
  		memcpy(peer_addr, peer->addr, sizeof(peer_addr));
  		peer_id = peer->peer_id;
  
@@ -1500,7 +1455,7 @@
  			   "ath11k_peer_ast_wds_wmi_wk action %d ast_entry %pM peer %pM vdev %d\n",
  			   ast_entry->action, ast_entry->addr, peer_addr,
  			   ast_entry->vdev_id);
-@@ -198,7 +166,7 @@ void ath11k_peer_ast_wds_wmi_wk(struct w
+@@ -184,7 +152,7 @@ void ath11k_peer_ast_wds_wmi_wk(struct work_struct *wk)
  								       ast_entry->vdev_id,
  								       true);
  			if (ret) {
@@ -1509,7 +1464,7 @@
  					    ret, ast_entry->addr, peer_addr);
  				if (peer)
  					ath11k_nss_del_wds_peer(ar, peer_addr, peer_id,
-@@ -214,7 +182,7 @@ void ath11k_peer_ast_wds_wmi_wk(struct w
+@@ -200,7 +168,7 @@ void ath11k_peer_ast_wds_wmi_wk(struct work_struct *wk)
  									       ast_entry->vdev_id,
  									       false);
  				if (ret)
@@ -1518,7 +1473,7 @@
  						    ret, ast_entry->addr, peer_addr);
  		}
  		spin_lock_bh(&ab->base_lock);
-@@ -363,7 +331,7 @@ void ath11k_peer_map_ast(struct ath11k *
+@@ -349,7 +317,7 @@ void ath11k_peer_map_ast(struct ath11k *ar, struct ath11k_peer *peer,
  	if (!peer)
  		return;
  
@@ -1527,7 +1482,7 @@
  
  	if (ast_entry) {
  		ast_entry->ast_idx = hw_peer_id;
-@@ -418,6 +386,7 @@ void ath11k_peer_ast_cleanup(struct ath1
+@@ -404,6 +372,7 @@ void ath11k_peer_ast_cleanup(struct ath11k *ar, struct ath11k_peer *peer,
  			     bool is_wds, u32 free_wds_count)
  {
  	struct ath11k_ast_entry *ast_entry, *tmp;
@@ -1535,7 +1490,7 @@
  	u32 ast_deleted_count = 0;
  
  	if (peer->self_ast_entry) {
-@@ -435,22 +404,23 @@ void ath11k_peer_ast_cleanup(struct ath1
+@@ -421,22 +390,23 @@ void ath11k_peer_ast_cleanup(struct ath11k *ar, struct ath11k_peer *peer,
  
  	if (!is_wds) {
  		if (ast_deleted_count != free_wds_count)
@@ -1563,7 +1518,7 @@
  	if (!peer) {
  		ath11k_warn(ab, "peer-unmap-event: unknown peer id %d\n",
  			    peer_id);
-@@ -462,34 +432,27 @@ void ath11k_peer_unmap_event(struct ath1
+@@ -448,34 +418,27 @@ void ath11k_peer_unmap_event(struct ath11k_base *ab, u16 peer_id)
  
  	list_del(&peer->list);
  	kfree(peer);
@@ -1602,7 +1557,7 @@
  
  	ath11k_dbg(ab, ATH11K_DBG_DP_HTT, "htt peer unmap vdev %d peer %pM id %d is_wds %d free_wds_count %d\n",
  		   peer->vdev_id, peer->addr, peer_id, is_wds, free_wds_count);
-@@ -497,11 +460,10 @@ void ath11k_peer_unmap_v2_event(struct a
+@@ -483,11 +446,10 @@ void ath11k_peer_unmap_v2_event(struct ath11k_base *ab, u16 peer_id, u8 *mac_add
  	if (ab->nss.enabled) {
  		if (is_wds) {
  			struct ath11k_ast_entry *ast_entry =
@@ -1615,7 +1570,7 @@
  			goto exit;
  		} else
  			ath11k_peer_ast_cleanup(ar, peer, is_wds, free_wds_count);
-@@ -511,26 +473,22 @@ void ath11k_peer_unmap_v2_event(struct a
+@@ -497,26 +459,22 @@ void ath11k_peer_unmap_v2_event(struct ath11k_base *ab, u16 peer_id, u8 *mac_add
  	if (ar->bss_peer && ether_addr_equal(ar->bss_peer->addr, peer->addr))
  		ar->bss_peer = NULL;
  #endif
@@ -1644,20 +1599,22 @@
 -	peer = ath11k_peer_find(ab, vdev_id, mac_addr);
 +	peer = ath11k_peer_find(ar, vdev_id, mac_addr);
  	if (!peer) {
- 		peer = kzalloc(sizeof(*peer), GFP_ATOMIC);
+ 		peer = kzalloc_obj(*peer, GFP_ATOMIC);
  		if (!peer)
-@@ -541,8 +499,8 @@ void ath11k_peer_map_event(struct ath11k
+@@ -527,9 +485,9 @@ void ath11k_peer_map_event(struct ath11k_base *ab, u8 vdev_id, u16 peer_id,
  		peer->ast_hash = ast_hash;
  		peer->hw_peer_id = hw_peer_id;
  		ether_addr_copy(peer->addr, mac_addr);
 -		list_add(&peer->list, &ab->peers);
 -		wake_up(&ab->peer_mapping_wq);
+-		if (ab->nss.enabled && ar)
 +		list_add(&peer->list, &ar->peers);
 +		wake_up(&ar->peer_mapping_wq);
- 		if (ab->nss.enabled && ar)
++		if (ab->nss.enabled)
  			ath11k_nss_peer_create(ar, peer);
  	}
-@@ -552,27 +510,23 @@ void ath11k_peer_map_event(struct ath11k
+ 
+@@ -538,27 +496,23 @@ void ath11k_peer_map_event(struct ath11k_base *ab, u8 vdev_id, u16 peer_id,
  
  exit:
  	spin_unlock_bh(&ab->base_lock);
@@ -1688,7 +1645,7 @@
  			goto exit;
  		}
  
-@@ -581,7 +535,7 @@ void ath11k_peer_map_v2_event(struct ath
+@@ -567,11 +521,11 @@ void ath11k_peer_map_v2_event(struct ath11k_base *ab, u8 vdev_id, u16 peer_id,
  		peer->ast_hash = ast_hash;
  		peer->hw_peer_id = hw_peer_id;
  		ether_addr_copy(peer->addr, mac_addr);
@@ -1697,7 +1654,12 @@
  #ifdef CPTCFG_ATH11K_NSS_SUPPORT
  		INIT_LIST_HEAD(&peer->ast_entry_list);
  #endif
-@@ -593,11 +547,11 @@ void ath11k_peer_map_v2_event(struct ath
+-		if (ab->nss.enabled && ar) {
++		if (ab->nss.enabled) {
+ 			ret = ath11k_nss_peer_create(ar, peer);
+ 			if (ret) {
+ 				ath11k_warn(ab, "failed to do nss peer create: %d\n",
+@@ -579,44 +533,44 @@ void ath11k_peer_map_v2_event(struct ath11k_base *ab, u8 vdev_id, u16 peer_id,
  				goto peer_free;
  			}
  		}
@@ -1709,9 +1671,10 @@
 -		peer = ath11k_peer_find_by_id(ab, peer_id);
 +		peer = ath11k_peer_find_by_id(ar, peer_id);
  
- 	if (ab->nss.enabled && ar)
+-	if (ab->nss.enabled && ar)
++	if (ab->nss.enabled)
  		ath11k_peer_map_ast(ar, peer, mac_addr, hw_peer_id, ast_hash);
-@@ -605,7 +559,6 @@ void ath11k_peer_map_v2_event(struct ath
+ 
  	ath11k_dbg(ab, ATH11K_DBG_DP_HTT, "htt peer map vdev %d peer %pM id %d is_wds %d\n",
  		   vdev_id, mac_addr, peer_id, is_wds);
  
@@ -1719,9 +1682,15 @@
  	goto exit;
  
  peer_free:
-@@ -614,23 +567,23 @@ peer_free:
- 	ath11k_peer_delete(ar, vdev_id, mac_addr);
- 	mutex_unlock(&ar->conf_mutex);
+-	spin_unlock_bh(&ab->base_lock);
+-	mutex_lock(&ar->conf_mutex);
+-	ath11k_peer_delete(ar, vdev_id, mac_addr);
+-	mutex_unlock(&ar->conf_mutex);
++	/* ath11k_peer_delete() sleeps and this runs in the HTT rx softirq; drop
++	 * the half-built peer instead and let ath11k_peer_create() time out.
++	 */
++	list_del(&peer->list);
++	kfree(peer);
  exit:
 -	rcu_read_unlock();
 +	spin_unlock_bh(&ab->base_lock);
@@ -1750,7 +1719,7 @@
  				}), 3 * HZ);
  
  	if (ret <= 0)
-@@ -639,7 +592,7 @@ static int ath11k_wait_for_peer_common(s
+@@ -625,7 +579,7 @@ static int ath11k_wait_for_peer_common(struct ath11k_base *ab, int vdev_id,
  	return 0;
  }
  
@@ -1759,7 +1728,7 @@
  					   struct rhashtable *rtbl,
  					   struct rhash_head *rhead,
  					   struct rhashtable_params *params,
-@@ -647,7 +600,7 @@ static inline int ath11k_peer_rhash_inse
+@@ -633,7 +587,7 @@ static inline int ath11k_peer_rhash_insert(struct ath11k_base *ab,
  {
  	struct ath11k_peer *tmp;
  
@@ -1768,7 +1737,7 @@
  
  	tmp = rhashtable_lookup_get_insert_fast(rtbl, rhead, *params);
  
-@@ -659,14 +612,14 @@ static inline int ath11k_peer_rhash_inse
+@@ -645,14 +599,14 @@ static inline int ath11k_peer_rhash_insert(struct ath11k_base *ab,
  		return -EEXIST;
  }
  
@@ -1785,7 +1754,7 @@
  
  	ret = rhashtable_remove_fast(rtbl, rhead, *params);
  	if (ret && ret != -ENOENT)
-@@ -675,26 +628,27 @@ static inline int ath11k_peer_rhash_remo
+@@ -661,26 +615,27 @@ static inline int ath11k_peer_rhash_remove(struct ath11k_base *ab,
  	return 0;
  }
  
@@ -1820,7 +1789,7 @@
  	if (ret) {
  		ath11k_warn(ab, "failed to add peer %pM with id %d in rhash_addr ret %d\n",
  			    peer->addr, peer->peer_id, ret);
-@@ -704,8 +658,8 @@ static int ath11k_peer_rhash_add(struct
+@@ -690,8 +645,8 @@ static int ath11k_peer_rhash_add(struct ath11k_base *ab, struct ath11k_peer *pee
  	return 0;
  
  err_clean:
@@ -1831,7 +1800,7 @@
  	return ret;
  }
  
-@@ -723,9 +677,9 @@ void ath11k_peer_cleanup(struct ath11k *
+@@ -709,9 +664,9 @@ void ath11k_peer_cleanup(struct ath11k *ar, u32 vdev_id)
  	mutex_lock(&ab->base_ast_lock);
  #endif
  
@@ -1843,7 +1812,7 @@
  		if (peer->vdev_id != vdev_id)
  			continue;
  
-@@ -743,14 +697,14 @@ void ath11k_peer_cleanup(struct ath11k *
+@@ -729,14 +684,14 @@ void ath11k_peer_cleanup(struct ath11k *ar, u32 vdev_id)
  			ath11k_peer_del_ast(ar, ast_entry);
  #endif
  
@@ -1860,7 +1829,7 @@
  #ifdef CPTCFG_ATH11K_NSS_SUPPORT
  	mutex_unlock(&ab->base_ast_lock);
  #endif
-@@ -758,25 +712,26 @@ void ath11k_peer_cleanup(struct ath11k *
+@@ -744,25 +699,26 @@ void ath11k_peer_cleanup(struct ath11k *ar, u32 vdev_id)
  
  static int ath11k_wait_for_peer_deleted(struct ath11k *ar, int vdev_id, const u8 *addr)
  {
@@ -1890,7 +1859,7 @@
  		return -ETIMEDOUT;
  	}
  
-@@ -795,26 +750,22 @@ static int __ath11k_peer_delete(struct a
+@@ -781,26 +737,22 @@ static int __ath11k_peer_delete(struct ath11k *ar, u32 vdev_id, const u8 *addr)
  	lockdep_assert_held(&ar->conf_mutex);
  
  	reinit_completion(&ar->peer_delete_done);
@@ -1924,7 +1893,7 @@
  
  		ath11k_warn(ab,
  			    "failed to find peer vdev_id %d addr %pM in delete\n",
-@@ -823,8 +774,8 @@ static int __ath11k_peer_delete(struct a
+@@ -809,8 +761,8 @@ static int __ath11k_peer_delete(struct ath11k *ar, u32 vdev_id, const u8 *addr)
  	}
  
  	if (peer) {
@@ -1934,7 +1903,7 @@
  		if (peer->self_ast_entry) {
  			ath11k_peer_del_ast(ar, peer->self_ast_entry);
  			peer->self_ast_entry = NULL;
-@@ -835,18 +786,18 @@ static int __ath11k_peer_delete(struct a
+@@ -821,18 +773,18 @@ static int __ath11k_peer_delete(struct ath11k *ar, u32 vdev_id, const u8 *addr)
  			if ((ast_entry->type == ATH11K_AST_TYPE_WDS) ||
  			    (ast_entry->type == ATH11K_AST_TYPE_MEC)) {
  				if (!list_empty(&ast_entry->wmi_list)) {
@@ -1956,7 +1925,7 @@
  
  #ifdef CPTCFG_ATH11K_NSS_SUPPORT
  	mutex_unlock(&ab->base_ast_lock);
-@@ -884,7 +835,7 @@ int ath11k_peer_delete(struct ath11k *ar
+@@ -870,7 +822,7 @@ int ath11k_peer_delete(struct ath11k *ar, u32 vdev_id, u8 *addr)
  
  static int ath11k_wait_for_peer_created(struct ath11k *ar, int vdev_id, const u8 *addr)
  {
@@ -1965,7 +1934,7 @@
  }
  
  int ath11k_peer_create(struct ath11k *ar, struct ath11k_vif *arvif,
-@@ -892,38 +843,69 @@ int ath11k_peer_create(struct ath11k *ar
+@@ -878,38 +830,69 @@ int ath11k_peer_create(struct ath11k *ar, struct ath11k_vif *arvif,
  {
  	struct ath11k_peer *peer;
  	struct ieee80211_vif *vif = arvif->vif;
@@ -2050,7 +2019,7 @@
  			    "failed to send peer create vdev_id %d ret %d\n",
  			    param->vdev_id, ret);
  		return ret;
-@@ -934,24 +916,23 @@ int ath11k_peer_create(struct ath11k *ar
+@@ -920,24 +903,23 @@ int ath11k_peer_create(struct ath11k *ar, struct ath11k_vif *arvif,
  	if (ret)
  		return ret;
  
@@ -2084,7 +2053,7 @@
  		goto cleanup;
  	}
  
-@@ -968,7 +949,7 @@ int ath11k_peer_create(struct ath11k *ar
+@@ -954,7 +936,7 @@ int ath11k_peer_create(struct ath11k *ar, struct ath11k_vif *arvif,
  	peer->vif = arvif->vif;
  
  #ifdef CPTCFG_ATH11K_NSS_SUPPORT
@@ -2093,7 +2062,7 @@
  		ar->bss_peer = peer;
  	else
  		ar->bss_peer = NULL;
-@@ -986,40 +967,41 @@ int ath11k_peer_create(struct ath11k *ar
+@@ -972,40 +954,41 @@ int ath11k_peer_create(struct ath11k *ar, struct ath11k_vif *arvif,
  
  	ar->num_peers++;
  
@@ -2145,7 +2114,7 @@
  	if (ret) {
  		ath11k_warn(ab, "failed to remove peer %pM id %d in rhash_id ret %d\n",
  			    peer->addr, peer->peer_id, ret);
-@@ -1029,19 +1011,20 @@ int ath11k_peer_rhash_delete(struct ath1
+@@ -1015,19 +998,20 @@ int ath11k_peer_rhash_delete(struct ath11k_base *ab, struct ath11k_peer *peer)
  	return 0;
  }
  
@@ -2170,7 +2139,7 @@
  	rhash_id_tbl = kzalloc(size, GFP_KERNEL);
  	if (!rhash_id_tbl) {
  		ath11k_warn(ab, "failed to init rhash id table due to no mem (size %zu)\n",
-@@ -1049,13 +1032,13 @@ static int ath11k_peer_rhash_id_tbl_init
+@@ -1035,13 +1019,13 @@ static int ath11k_peer_rhash_id_tbl_init(struct ath11k_base *ab)
  		return -ENOMEM;
  	}
  
@@ -2186,7 +2155,7 @@
  
  	ret = rhashtable_init(rhash_id_tbl, param);
  	if (ret) {
-@@ -1063,10 +1046,10 @@ static int ath11k_peer_rhash_id_tbl_init
+@@ -1049,10 +1033,10 @@ static int ath11k_peer_rhash_id_tbl_init(struct ath11k_base *ab)
  		goto err_free;
  	}
  
@@ -2200,7 +2169,7 @@
  	} else {
  		spin_unlock_bh(&ab->base_lock);
  		goto cleanup_tbl;
-@@ -1084,19 +1067,20 @@ err_free:
+@@ -1070,19 +1054,20 @@ err_free:
  	return ret;
  }
  
@@ -2225,7 +2194,7 @@
  	rhash_addr_tbl = kzalloc(size, GFP_KERNEL);
  	if (!rhash_addr_tbl) {
  		ath11k_warn(ab, "failed to init rhash addr table due to no mem (size %zu)\n",
-@@ -1104,13 +1088,13 @@ static int ath11k_peer_rhash_addr_tbl_in
+@@ -1090,13 +1075,13 @@ static int ath11k_peer_rhash_addr_tbl_init(struct ath11k_base *ab)
  		return -ENOMEM;
  	}
  
@@ -2241,7 +2210,7 @@
  
  	ret = rhashtable_init(rhash_addr_tbl, param);
  	if (ret) {
-@@ -1118,10 +1102,10 @@ static int ath11k_peer_rhash_addr_tbl_in
+@@ -1104,10 +1089,10 @@ static int ath11k_peer_rhash_addr_tbl_init(struct ath11k_base *ab)
  		goto err_free;
  	}
  
@@ -2255,7 +2224,7 @@
  	} else {
  		spin_unlock_bh(&ab->base_lock);
  		goto cleanup_tbl;
-@@ -1139,61 +1123,61 @@ err_free:
+@@ -1125,61 +1110,61 @@ err_free:
  	return ret;
  }
  
@@ -2341,9 +2310,11 @@
 -	mutex_unlock(&ab->tbl_mtx_lock);
 +	mutex_unlock(&ar->tbl_mtx_lock);
  }
+diff --git a/drivers/net/wireless/ath/ath11k/peer.h b/drivers/net/wireless/ath/ath11k/peer.h
+index 3e52eaa..5414412 100644
 --- a/drivers/net/wireless/ath/ath11k/peer.h
 +++ b/drivers/net/wireless/ath/ath11k/peer.h
-@@ -98,34 +98,32 @@ struct ath11k_peer {
+@@ -97,33 +97,31 @@ struct ath11k_peer {
  	bool delete_in_progress;
  };
  
@@ -2366,8 +2337,6 @@
 -struct ath11k_peer *ath11k_peer_find_by_addr(struct ath11k_base *ab,
 -					     const u8 *addr);
 -struct ath11k_peer *ath11k_peer_find_by_id(struct ath11k_base *ab, int peer_id);
--struct ath11k_peer *ath11k_peer_find_by_ast(struct ath11k_base *ab, int ast_hash);
-+struct ath11k_peer *ath11k_peer_find_by_ast(struct ath11k *ar, int ast_hash);
  void ath11k_peer_cleanup(struct ath11k *ar, u32 vdev_id);
  int ath11k_peer_delete(struct ath11k *ar, u32 vdev_id, u8 *addr);
  int ath11k_peer_create(struct ath11k *ar, struct ath11k_vif *arvif,
@@ -2390,7 +2359,7 @@
  						      u8* addr);
  struct ath11k_ast_entry *ath11k_peer_ast_find_by_pdev_idx(struct ath11k *ar,
  							  u8* addr);
-@@ -139,11 +137,11 @@ void ath11k_peer_del_ast(struct ath11k *
+@@ -137,11 +135,11 @@ void ath11k_peer_del_ast(struct ath11k *ar, struct ath11k_ast_entry *ast_entry);
  void ath11k_peer_ast_cleanup(struct ath11k *ar, struct ath11k_peer *peer,
  			     bool is_wds, u32 free_wds_count);
  void ath11k_peer_ast_wds_wmi_wk(struct work_struct *wk);
@@ -2404,7 +2373,7 @@
  								    u8* addr)
  {
  	return NULL;
-@@ -191,7 +189,7 @@ static inline void ath11k_peer_ast_wds_w
+@@ -189,7 +187,7 @@ static inline void ath11k_peer_ast_wds_wmi_wk(struct work_struct *wk)
  	return;
  }
  
@@ -2413,9 +2382,11 @@
  								    struct ath11k_peer *peer,
  								    u8* addr)
  {
+diff --git a/drivers/net/wireless/ath/ath11k/wmi.c b/drivers/net/wireless/ath/ath11k/wmi.c
+index f995a67..4e725d4 100644
 --- a/drivers/net/wireless/ath/ath11k/wmi.c
 +++ b/drivers/net/wireless/ath/ath11k/wmi.c
-@@ -7636,10 +7636,12 @@ static void ath11k_wmi_event_peer_sta_ps
+@@ -7683,10 +7683,12 @@ static void ath11k_wmi_event_peer_sta_ps_state_chg(struct ath11k_base *ab,
  	struct ieee80211_sta *sta;
  	struct ath11k_peer *peer;
  	struct ath11k *ar;
@@ -2428,7 +2399,7 @@
  
  	tb = ath11k_wmi_tlv_parse_alloc(ab, skb, GFP_ATOMIC);
  	if (IS_ERR(tb)) {
-@@ -7663,69 +7665,65 @@ static void ath11k_wmi_event_peer_sta_ps
+@@ -7710,69 +7712,65 @@ static void ath11k_wmi_event_peer_sta_ps_state_chg(struct ath11k_base *ab,
  
  	rcu_read_lock();
  
@@ -2540,7 +2511,7 @@
  	rcu_read_unlock();
  	kfree(tb);
  }
-@@ -7840,9 +7838,9 @@ static void ath11k_mgmt_rx_event(struct
+@@ -7887,9 +7885,9 @@ static void ath11k_mgmt_rx_event(struct ath11k_base *ab, struct sk_buff *skb)
  
  	spin_lock_bh(&ab->base_lock);
  
@@ -2552,11 +2523,14 @@
  	if (!peer) {
  		spin_unlock_bh(&ab->base_lock);
  		goto skip_mgmt_stats;
-@@ -8071,8 +8069,10 @@ static void ath11k_peer_sta_kickout_even
+@@ -8116,10 +8114,12 @@ static void ath11k_scan_event(struct ath11k_base *ab, struct sk_buff *skb)
+ static void ath11k_peer_sta_kickout_event(struct ath11k_base *ab, struct sk_buff *skb)
+ {
  	struct wmi_peer_sta_kickout_arg arg = {};
- 	struct ieee80211_sta *sta;
+-	struct ieee80211_sta *sta;
++	struct ieee80211_sta *sta = NULL;
  	struct ath11k_peer *peer;
-+	struct ath11k_peer *save_peer;
++	struct ath11k_peer *save_peer = NULL;
  	struct ath11k *ar;
 -	u32 vdev_id;
 +	struct ath11k *save_ar;
@@ -2564,7 +2538,7 @@
  
  	if (ath11k_pull_peer_sta_kickout_ev(ab, skb, &arg) != 0) {
  		ath11k_warn(ab, "failed to extract peer sta kickout event");
-@@ -8083,40 +8083,30 @@ static void ath11k_peer_sta_kickout_even
+@@ -8130,40 +8130,34 @@ static void ath11k_peer_sta_kickout_event(struct ath11k_base *ab, struct sk_buff
  
  	spin_lock_bh(&ab->base_lock);
  
@@ -2602,16 +2576,20 @@
 -		goto exit;
 +		ieee80211_report_low_ack(sta, 10);
  	}
--
++	if (!sta && save_peer) {
++		int vdev_id = save_peer->vdev_id;
+ 
 -	sta = ieee80211_find_sta_by_ifaddr(ar->hw,
 -					   arg.mac_addr, NULL);
 -	if (!sta) {
 -		ath11k_warn(ab, "Spurious quick kickout for STA %pM\n",
 -			    arg.mac_addr);
 -		goto exit;
-+	if (!sta && save_peer) {
++		spin_unlock_bh(&ab->base_lock);
 +		ath11k_warn(ab, "Spurious quick kickout for STA %pM but found in peer table\n", arg.mac_addr);
-+		ath11k_dp_peer_cleanup(save_ar, save_peer->vdev_id, arg.mac_addr);
++		ath11k_dp_peer_cleanup(save_ar, vdev_id, arg.mac_addr);
++	} else {
++		spin_unlock_bh(&ab->base_lock);
  	}
  
 -	ath11k_dbg(ab, ATH11K_DBG_WMI, "event peer sta kickout %pM",
@@ -2620,7 +2598,6 @@
 -	ieee80211_report_low_ack(sta, 10);
 -
 -exit:
-+	spin_unlock_bh(&ab->base_lock);
  	rcu_read_unlock();
  }
  
