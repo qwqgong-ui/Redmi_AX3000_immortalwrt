@@ -13,6 +13,11 @@ start() {
 	[ "$(cat /sys/module/qca_nss_drv/parameters/core0_ready 2>/dev/null)" = 1 ] || return 0
 	[ "$(cat /sys/module/ath11k/parameters/nss_offload 2>/dev/null)" = 1 ] || return 0
 	modprobe qca-dsa-nss || return 1
+	if [ -w /sys/kernel/debug/qca-dwmac-nss/fw_mask ] &&
+	   [ "$(cat /sys/kernel/debug/qca-dwmac-nss/fw_mask 2>/dev/null)" = "0x0" ]; then
+		# Arm GMAC1 (eth1, phys_if 2 -> BIT(2) = 0x4) before qca-dsa-nss attaches.
+		printf '%s\n' 4 > /sys/kernel/debug/qca-dwmac-nss/fw_mask || return 1
+	fi
 	for attempt in 1 2 3 4 5; do
 		if [ "$(cat /sys/module/qca_dsa_nss/parameters/enabled 2>/dev/null)" = Y ]; then
 			if [ "$(cat /sys/module/qca_dsa_nss/parameters/ready 2>/dev/null)" = Y ]; then

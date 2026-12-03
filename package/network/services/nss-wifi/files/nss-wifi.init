@@ -110,7 +110,11 @@ start() {
 	# The NSS-enabled ath11k binary needs the driver's exported symbols even
 	# when wireless offload is disabled. Disabling offload only selects the
 	# host Wi-Fi path; it cannot skip this module dependency.
-	modprobe qca-nss-dp || return 1
+	if [ -f "/lib/modules/$(uname -r)/qca-dwmac-nss.ko" ]; then
+		modprobe qca-dwmac-nss || return 1
+	else
+		modprobe qca-nss-dp || return 1
+	fi
 	if [ ! -d /sys/module/qca_nss_drv ]; then
 		insmod qca-nss-drv wifi_only=1 || return 1
 	fi

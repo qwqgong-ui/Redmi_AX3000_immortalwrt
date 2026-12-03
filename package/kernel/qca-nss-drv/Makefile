@@ -87,7 +87,7 @@ define KernelPackage/qca-nss-drv
   SECTION:=kernel
   CATEGORY:=Kernel modules
   SUBMENU:=Network Devices
-  DEPENDS:=@TARGET_qualcommax_ipq50xx +kmod-qca-nss-dp +nss-firmware
+  DEPENDS:=@TARGET_qualcommax_ipq50xx +kmod-qca-dwmac-nss +nss-firmware
   TITLE:=Kernel driver for NSS (core driver)
   FILES:=$(PKG_BUILD_DIR)/qca-nss-drv.ko
   # nss-wifi loads the core and waits for firmware before loading ath11k.

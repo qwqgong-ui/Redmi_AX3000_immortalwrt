@@ -466,6 +466,7 @@ endef
 
 
 ifdef CONFIG_ATH11K_NSS_SUPPORT
+ifneq ($(CONFIG_PACKAGE_nss-wifi),y)
 # Two flavours of the pool tuning, like the two 'nss' services. ipq50xx has
 # the values and the sequence measured on IPQ5018 boards, where nss-dwmac-up
 # runs the script once the core is up. ipq807x and ipq60xx keep the script
@@ -482,6 +483,7 @@ define KernelPackage/ath11k/install
 	$(if $(NSS_PBUF_FLAVOUR),,$(INSTALL_DIR) $(1)/etc/uci-defaults)
 	$(if $(NSS_PBUF_FLAVOUR),,$(INSTALL_DATA) ./files/pbuf-governor.defaults $(1)/etc/uci-defaults/95_pbuf_governor)
 endef
+endif
 endif
 
 $(eval $(foreach drv,$(PKG_DRIVERS),$(call KernelPackage,$(drv))))

@@ -20,6 +20,7 @@ PKG_CONFIG_DEPENDS += \
 	CONFIG_NSS_FIRMWARE_VERSION_11_4 \
 	CONFIG_NSS_FIRMWARE_VERSION_12_5 \
 	CONFIG_ATH11K_NSS_MEM_PROFILE_256M \
+	CONFIG_PACKAGE_nss-wifi \
 	CONFIG_PACKAGE_nss-tools-dwmac \
 	CONFIG_PACKAGE_nss-tools \
 	CONFIG_ATH11K_DEBUGFS_STA \
@@ -349,7 +350,7 @@ ifeq ($(CONFIG_TARGET_qualcommax_ipq50xx),y)
 # host path for the rest of the boot, or the Q6 wedges outright ("failed to
 # wait wlan mode request (mode 4): -110"). On multipd IPQ5018 there is no
 # rmmod to recover with. Reported by @danpawlik on the forum.
-ifneq ($(CONFIG_PACKAGE_nss-tools-dwmac),y)
+ifeq ($(filter y,$(CONFIG_PACKAGE_nss-tools-dwmac) $(CONFIG_PACKAGE_nss-wifi)),)
   AUTOLOAD:=$(call AutoProbe,ath11k)
 # ipq50xx without the service: the NSS core only comes up when the service
 # arms a GMAC, so nothing ever enables it here. With nss_offload=1 anyway,
@@ -478,7 +479,7 @@ define KernelPackage/ath11k-ahb
 # kmodloader: nss-tools-dwmac on ipq50xx after the arm (see kmod-ath11k),
 # nss-tools on ipq807x and ipq60xx once it has armed the data plane and set
 # nss_offload, so that the radios bind once and on the right path.
-ifeq ($(filter y,$(CONFIG_PACKAGE_nss-tools-dwmac) $(CONFIG_PACKAGE_nss-tools)),)
+ifeq ($(filter y,$(CONFIG_PACKAGE_nss-tools-dwmac) $(CONFIG_PACKAGE_nss-tools) $(CONFIG_PACKAGE_nss-wifi)),)
   AUTOLOAD:=$(call AutoProbe,ath11k_ahb)
 endif
 endef
@@ -499,7 +500,7 @@ define KernelPackage/ath11k-pci
 # and ath11k_base takes its nss.enabled from the parameter at probe time -
 # so the PCIe radio silently comes up on the host path and never registers
 # a wifili interface, whatever the service sets afterwards.
-ifeq ($(filter y,$(CONFIG_PACKAGE_nss-tools-dwmac) $(CONFIG_PACKAGE_nss-tools)),)
+ifeq ($(filter y,$(CONFIG_PACKAGE_nss-tools-dwmac) $(CONFIG_PACKAGE_nss-tools) $(CONFIG_PACKAGE_nss-wifi)),)
   AUTOLOAD:=$(call AutoProbe,ath11k_pci)
 endif
 endef
