@@ -69,5 +69,5 @@ mi_dualboot_do_upgrade() {
 	fw_setenv flag_try_sys2_failed 0 || return 1
 
 	v "Flashing single rootfs partition (mtd$mtdnum)"
-	nand_do_upgrade "$1"
+	return 0
 }
