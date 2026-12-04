@@ -50,35 +50,33 @@ names one thing on the switch, the VLAN of one VLAN-aware bridge or an
 refuse the rest.
 
 Signed-off-by: Stanislaw Pal <kuncy7@gmail.com>
-
-Backported to the current Linux 6.12.108 QCA8K implementation.
-Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
 ---
 --- a/include/net/dsa.h
 +++ b/include/net/dsa.h
-@@ -56,4 +56,5 @@
+@@ -55,6 +55,7 @@ struct tc_action;
+ #define DSA_TAG_PROTO_LAN937X_VALUE		27
  #define DSA_TAG_PROTO_VSC73XX_8021Q_VALUE	28
  #define DSA_TAG_PROTO_BRCM_LEGACY_FCS_VALUE	29
-+#define DSA_TAG_PROTO_QCA_8021Q_VALUE		32
- 
- enum dsa_tag_protocol {
-@@ -70,6 +71,7 @@ enum dsa_tag_protocol {
- 	DSA_TAG_PROTO_LAN9303		= DSA_TAG_PROTO_LAN9303_VALUE,
- 	DSA_TAG_PROTO_MTK		= DSA_TAG_PROTO_MTK_VALUE,
- 	DSA_TAG_PROTO_QCA		= DSA_TAG_PROTO_QCA_VALUE,
++#define DSA_TAG_PROTO_QCA_8021Q_VALUE		36
+ #define DSA_TAG_PROTO_MXL862_VALUE		30
+ #define DSA_TAG_PROTO_MXL862_8021Q_VALUE	31
+ #define DSA_TAG_PROTO_YT921X_VALUE		32
+@@ -90,6 +91,7 @@ enum dsa_tag_protocol {
+ 	DSA_TAG_PROTO_RZN1_A5PSW	= DSA_TAG_PROTO_RZN1_A5PSW_VALUE,
+ 	DSA_TAG_PROTO_LAN937X		= DSA_TAG_PROTO_LAN937X_VALUE,
+ 	DSA_TAG_PROTO_VSC73XX_8021Q	= DSA_TAG_PROTO_VSC73XX_8021Q_VALUE,
 +	DSA_TAG_PROTO_QCA_8021Q		= DSA_TAG_PROTO_QCA_8021Q_VALUE,
- 	DSA_TAG_PROTO_TRAILER		= DSA_TAG_PROTO_TRAILER_VALUE,
- 	DSA_TAG_PROTO_8021Q		= DSA_TAG_PROTO_8021Q_VALUE,
- 	DSA_TAG_PROTO_SJA1105		= DSA_TAG_PROTO_SJA1105_VALUE,
+ 	DSA_TAG_PROTO_MXL862		= DSA_TAG_PROTO_MXL862_VALUE,
+ 	DSA_TAG_PROTO_MXL862_8021Q	= DSA_TAG_PROTO_MXL862_8021Q_VALUE,
+ 	DSA_TAG_PROTO_YT921X		= DSA_TAG_PROTO_YT921X_VALUE,
 --- a/net/dsa/Kconfig
 +++ b/net/dsa/Kconfig
-@@ -151,6 +151,15 @@ config NET_DSA_TAG_QCA
+@@ -151,6 +151,14 @@ config NET_DSA_TAG_QCA
  	  Say Y or M if you want to enable support for tagging frames for
  	  the Qualcomm Atheros QCA8K switches.
  
 +config NET_DSA_TAG_QCA_8021Q
 +	tristate "Tag driver for Qualcomm Atheros QCA8K switches, using VLAN"
-+	select NET_DSA_TAG_8021Q
 +	help
 +	  Say Y or M if you want to enable support for tagging frames for
 +	  the Qualcomm Atheros QCA8K switches using 802.1Q VLAN tags instead
@@ -293,7 +291,18 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
  #define QCA8K_REG_IPV4_PRI_BASE_ADDR			0x470
  #define QCA8K_REG_IPV4_PRI_ADDR_MASK			0x474
  
-@@ -469,6 +475,17 @@ struct qca8k_priv {
+@@ -453,6 +459,10 @@ struct qca8k_priv {
+ 	 */
+ 	u8 port_enabled_map;
+ 	u8 port_isolated_map;
++	/* Bridge ports with BR_FLOOD, BR_MCAST_FLOOD or BR_BCAST_FLOOD off */
++	u8 port_uc_flood_off;
++	u8 port_mc_flood_off;
++	u8 port_bc_flood_off;
+ 	struct qca8k_ports_config ports_config;
+ 	struct regmap *regmap;
+ 	struct mii_bus *bus;
+@@ -469,6 +479,17 @@ struct qca8k_priv {
  	struct qca8k_pcs pcs_port_6;
  	const struct qca8k_match_data *info;
  	struct qca8k_led ports_led[QCA8K_LED_COUNT];
@@ -311,7 +320,15 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
  };
  
  struct qca8k_mib_desc {
-@@ -578,11 +595,18 @@ void qca8k_port_mirror_del(struct dsa_sw
+@@ -524,6 +545,7 @@ int qca8k_set_mac_eee(struct dsa_switch
+ 
+ /* Common bridge function */
+ void qca8k_port_stp_state_set(struct dsa_switch *ds, int port, u8 state);
++int qca8k_write_flood_masks(struct qca8k_priv *priv, bool tag_8021q);
+ int qca8k_port_pre_bridge_flags(struct dsa_switch *ds, int port,
+ 				struct switchdev_brport_flags flags,
+ 				struct netlink_ext_ack *extack);
+@@ -578,11 +600,18 @@ void qca8k_port_mirror_del(struct dsa_sw
  			   struct dsa_mall_mirror_tc_entry *mirror);
  
  /* Common port VLAN function */
@@ -363,7 +380,7 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
  	case DSA_TAG_PROTO_QCA:
  		tagger_data = ds->tagger_data;
  
-@@ -1906,6 +1914,160 @@ static int qca8k_connect_tag_protocol(st
+@@ -1906,6 +1914,162 @@ static int qca8k_connect_tag_protocol(st
  	return 0;
  }
  
@@ -390,12 +407,12 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
 + * reset default, "unmodified", sends every frame out the way it came in,
 + * and the CPU never sees a tag. With the Atheros header the ports go back
 + * to port-based forwarding, except where a bridge asked for VLAN
-+ * filtering itself.
++ * filtering itself. The flood masks follow (qca8k_write_flood_masks()).
 + */
 +static int qca8k_set_tag_8021q_vlan_mode(struct qca8k_priv *priv, bool on)
 +{
 +	struct dsa_port *dp;
-+	u32 mode, mask;
++	u32 mode;
 +	int ret;
 +
 +	dsa_switch_for_each_available_port(dp, priv->ds) {
@@ -417,21 +434,7 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
 +			return ret;
 +	}
 +
-+	/* With the Atheros header every frame from the CPU names its
-+	 * destination ports and skips the lookup, so flooding only ever
-+	 * has to reach the CPU. Without it a broadcast or an unknown
-+	 * unicast from the CPU goes wherever the flood masks say, and
-+	 * "the CPU ports" means nowhere: open them to every port, and let
-+	 * the VLAN table keep a flood inside its VLAN.
-+	 */
-+	mask = on ? dsa_user_ports(priv->ds) | dsa_cpu_ports(priv->ds) :
-+		    dsa_cpu_ports(priv->ds);
-+
-+	return qca8k_write(priv, QCA8K_REG_GLOBAL_FW_CTRL1,
-+			   FIELD_PREP(QCA8K_GLOBAL_FW_CTRL1_IGMP_DP_MASK, mask) |
-+			   FIELD_PREP(QCA8K_GLOBAL_FW_CTRL1_BC_DP_MASK, mask) |
-+			   FIELD_PREP(QCA8K_GLOBAL_FW_CTRL1_MC_DP_MASK, mask) |
-+			   FIELD_PREP(QCA8K_GLOBAL_FW_CTRL1_UC_DP_MASK, mask));
++	return qca8k_write_flood_masks(priv, on);
 +}
 +
 +/* DSA offloads the 802.1Q uppers of a standalone port only while the port
@@ -465,6 +468,22 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
 +
 +	if (proto == priv->tag_proto)
 +		return 0;
++
++	/* A port in a bridge cannot change over. tag_8021q keeps a VLAN for
++	 * each bridge and a PVID for each port, and neither its teardown nor
++	 * its setup brings back what the other mode had: the PVID and the
++	 * VLAN mode of a VLAN-aware bridge's port, or the tag_8021q VLAN of a
++	 * bridge the port is already in. The ports have to be down for the
++	 * change anyway; take them out of their bridges as well.
++	 */
++	dsa_switch_for_each_user_port(dp, ds) {
++		if (dsa_port_bridge_dev_get(dp)) {
++			dev_err(ds->dev,
++				"port %d is in a bridge, take it out to change the tagging protocol\n",
++				dp->index);
++			return -EBUSY;
++		}
++	}
 +
 +	switch (proto) {
 +	case DSA_TAG_PROTO_QCA:
@@ -524,7 +543,7 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
  static void qca8k_setup_hol_fixup(struct qca8k_priv *priv, int port)
  {
  	u32 mask;
-@@ -2110,6 +2272,13 @@ qca8k_setup(struct dsa_switch *ds)
+@@ -2110,6 +2274,13 @@ qca8k_setup(struct dsa_switch *ds)
  	/* HW learn on CPU port is limited and require manual setting */
  	ds->assisted_learning_on_cpu_port = true;
  
@@ -538,7 +557,7 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
  	return 0;
  }
  
-@@ -2122,6 +2291,7 @@ static const struct phylink_mac_ops qca8
+@@ -2122,6 +2293,7 @@ static const struct phylink_mac_ops qca8
  
  static const struct dsa_switch_ops qca8k_switch_ops = {
  	.get_tag_protocol	= qca8k_get_tag_protocol,
@@ -546,7 +565,7 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
  	.setup			= qca8k_setup,
  	.get_strings		= qca8k_get_strings,
  	.get_ethtool_stats	= qca8k_get_ethtool_stats,
-@@ -2151,6 +2321,9 @@ static const struct dsa_switch_ops qca8k
+@@ -2151,6 +2323,9 @@ static const struct dsa_switch_ops qca8k
  	.port_vlan_filtering	= qca8k_port_vlan_filtering,
  	.port_vlan_add		= qca8k_port_vlan_add,
  	.port_vlan_del		= qca8k_port_vlan_del,
@@ -567,7 +586,91 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
  
  #include "qca8k.h"
  
-@@ -730,8 +732,21 @@ int qca8k_port_bridge_join(struct dsa_sw
+@@ -683,16 +685,61 @@ static int qca8k_update_port_member(stru
+ 	return ret;
+ }
+ 
++/* Where the switch floods broadcast, multicast and unknown unicast. With
++ * the Atheros header every frame from the CPU names its destination ports
++ * and skips the lookup, so flooding only ever has to reach the CPU. Under
++ * qca-8021q the CPU sends a bridge's flood once, in the bridge's VLAN, and
++ * the switch spreads it, so the masks open to the user ports and the VLAN
++ * table keeps a flood inside its VLAN. A bridge port with one kind of flood
++ * off leaves that mask. The masks are global: such a port gets none of
++ * that flood, from the CPU either.
++ */
++int qca8k_write_flood_masks(struct qca8k_priv *priv, bool tag_8021q)
++{
++	struct dsa_switch *ds = priv->ds;
++	u32 cpu = dsa_cpu_ports(ds);
++	u32 user = tag_8021q ? dsa_user_ports(ds) : 0;
++	u32 uc = cpu | (user & ~priv->port_uc_flood_off);
++	u32 mc = cpu | (user & ~priv->port_mc_flood_off);
++	u32 bc = cpu | (user & ~priv->port_bc_flood_off);
++
++	return qca8k_write(priv, QCA8K_REG_GLOBAL_FW_CTRL1,
++			   FIELD_PREP(QCA8K_GLOBAL_FW_CTRL1_IGMP_DP_MASK, mc) |
++			   FIELD_PREP(QCA8K_GLOBAL_FW_CTRL1_BC_DP_MASK, bc) |
++			   FIELD_PREP(QCA8K_GLOBAL_FW_CTRL1_MC_DP_MASK, mc) |
++			   FIELD_PREP(QCA8K_GLOBAL_FW_CTRL1_UC_DP_MASK, uc));
++}
++
+ int qca8k_port_pre_bridge_flags(struct dsa_switch *ds, int port,
+ 				struct switchdev_brport_flags flags,
+ 				struct netlink_ext_ack *extack)
+ {
+-	if (flags.mask & ~(BR_LEARNING | BR_ISOLATED))
++	struct qca8k_priv *priv = ds->priv;
++	unsigned long supported = BR_LEARNING | BR_ISOLATED;
++
++	/* Under qca-8021q the switch floods for the bridge */
++	if (priv->tag_proto == DSA_TAG_PROTO_QCA_8021Q)
++		supported |= BR_FLOOD | BR_MCAST_FLOOD | BR_BCAST_FLOOD;
++
++	if (flags.mask & ~supported)
+ 		return -EINVAL;
+ 
+ 	return 0;
+ }
+ 
++static void qca8k_flood_off_update(u8 *map, int port,
++				   struct switchdev_brport_flags flags,
++				   unsigned long flag)
++{
++	if (!(flags.mask & flag))
++		return;
++
++	if (flags.val & flag)
++		*map &= ~BIT(port);
++	else
++		*map |= BIT(port);
++}
++
+ int qca8k_port_bridge_flags(struct dsa_switch *ds, int port,
+ 			    struct switchdev_brport_flags flags,
+ 			    struct netlink_ext_ack *extack)
+@@ -721,6 +768,20 @@ int qca8k_port_bridge_flags(struct dsa_s
+ 			return ret;
+ 	}
+ 
++	if (flags.mask & (BR_FLOOD | BR_MCAST_FLOOD | BR_BCAST_FLOOD)) {
++		qca8k_flood_off_update(&priv->port_uc_flood_off, port, flags,
++				       BR_FLOOD);
++		qca8k_flood_off_update(&priv->port_mc_flood_off, port, flags,
++				       BR_MCAST_FLOOD);
++		qca8k_flood_off_update(&priv->port_bc_flood_off, port, flags,
++				       BR_BCAST_FLOOD);
++
++		ret = qca8k_write_flood_masks(priv, priv->tag_proto ==
++					      DSA_TAG_PROTO_QCA_8021Q);
++		if (ret)
++			return ret;
++	}
++
+ 	return 0;
+ }
+ 
+@@ -730,8 +791,21 @@ int qca8k_port_bridge_join(struct dsa_sw
  			   struct netlink_ext_ack *extack)
  {
  	struct qca8k_priv *priv = ds->priv;
@@ -590,7 +693,7 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
  }
  
  void qca8k_port_bridge_leave(struct dsa_switch *ds, int port,
-@@ -740,6 +755,14 @@ void qca8k_port_bridge_leave(struct dsa_
+@@ -740,6 +814,14 @@ void qca8k_port_bridge_leave(struct dsa_
  	struct qca8k_priv *priv = ds->priv;
  	int err;
  
@@ -605,7 +708,7 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
  	err = qca8k_update_port_member(priv, port, bridge.dev, false);
  	if (err)
  		dev_err(priv->dev,
-@@ -787,6 +810,14 @@ int qca8k_port_enable(struct dsa_switch
+@@ -787,6 +869,14 @@ int qca8k_port_enable(struct dsa_switch
  	if (dsa_is_user_port(ds, port))
  		phy_support_asym_pause(phy);
  
@@ -620,7 +723,7 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
  	return 0;
  }
  
-@@ -852,6 +883,32 @@ int qca8k_port_fdb_insert(struct qca8k_p
+@@ -852,6 +942,32 @@ int qca8k_port_fdb_insert(struct qca8k_p
  			     QCA8K_ATU_STATUS_STATIC);
  }
  
@@ -653,24 +756,53 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
  int qca8k_port_fdb_add(struct dsa_switch *ds, int port,
  		       const unsigned char *addr, u16 vid,
  		       struct dsa_db db)
-@@ -836,6 +893,8 @@ int qca8k_port_fdb_add(struct dsa_switch
+@@ -859,6 +975,11 @@ int qca8k_port_fdb_add(struct dsa_switch
  	struct qca8k_priv *priv = ds->priv;
  	u16 port_mask = BIT(port);
  
++	/* Under tag_8021q the entry, and the stale one a roamed station
++	 * leaves behind, live in the bridge's or the port's tag_8021q VLAN.
++	 */
 +	vid = qca8k_db_vid(priv, db, vid);
 +
- 	return qca8k_port_fdb_insert(priv, addr, port_mask, vid);
- }
- 
-@@ -846,6 +905,7 @@ int qca8k_port_fdb_del(struct dsa_switch
+ 	/* The ATU forwards a unicast hit to every port set in the
+ 	 * destination mask, so a host entry spanning multiple CPU ports
+ 	 * would deliver one copy of each host-bound frame per CPU port.
+@@ -868,6 +989,19 @@ int qca8k_port_fdb_add(struct dsa_switch
+ 	 * port, the conduit of the ingress port.
+ 	 */
+ 	if (dsa_is_cpu_port(ds, port) || dsa_is_dsa_port(ds, port)) {
++		/* Under tag_8021q an unknown unicast floods to the user ports
++		 * too (GLOBAL_FW_CTRL1), so a host address missing from the
++		 * ATU sends every frame for the router, or for a station
++		 * behind the CPU, to all the ports of its VLAN, and a slow
++		 * port among them throttles the sender with PAUSE frames.
++		 * Program the entry on the CPU port. With more than one CPU
++		 * port in use the last one wins; the qca-8021q setup puts
++		 * every user port on one conduit.
++		 */
++		if (priv->tag_proto == DSA_TAG_PROTO_QCA_8021Q &&
++		    dsa_is_cpu_port(ds, port))
++			return qca8k_port_fdb_insert(priv, addr, port_mask, vid);
++
+ 		/* The bridge now sees {addr, vid} on a software port behind
+ 		 * the CPU (e.g. a wireless interface). A dynamically-learned
+ 		 * ATU entry may still point at the user port the station
+@@ -892,9 +1026,12 @@ int qca8k_port_fdb_del(struct dsa_switch
  	struct qca8k_priv *priv = ds->priv;
  	u16 port_mask = BIT(port);
+ 
+-	if (dsa_is_cpu_port(ds, port) || dsa_is_dsa_port(ds, port))
++	if ((dsa_is_cpu_port(ds, port) || dsa_is_dsa_port(ds, port)) &&
++	    !(priv->tag_proto == DSA_TAG_PROTO_QCA_8021Q &&
++	      dsa_is_cpu_port(ds, port)))
+ 		return 0;
  
 +	vid = qca8k_db_vid(priv, db, vid);
  	if (!vid)
  		vid = QCA8K_PORT_VID_DEF;
  
-@@ -881,7 +941,7 @@ int qca8k_port_mdb_add(struct dsa_switch
+@@ -930,7 +1067,7 @@ int qca8k_port_mdb_add(struct dsa_switch
  {
  	struct qca8k_priv *priv = ds->priv;
  	const u8 *addr = mdb->addr;
@@ -679,7 +811,7 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
  
  	if (!vid)
  		vid = QCA8K_PORT_VID_DEF;
-@@ -896,7 +956,7 @@ int qca8k_port_mdb_del(struct dsa_switch
+@@ -945,7 +1082,7 @@ int qca8k_port_mdb_del(struct dsa_switch
  {
  	struct qca8k_priv *priv = ds->priv;
  	const u8 *addr = mdb->addr;
@@ -688,7 +820,7 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
  
  	if (!vid)
  		vid = QCA8K_PORT_VID_DEF;
-@@ -1044,6 +1107,90 @@ err:
+@@ -1044,6 +1181,90 @@ err:
  	dev_err(priv->dev, "Failed to del mirror port from %d", port);
  }
  
@@ -779,7 +911,7 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
  int qca8k_port_vlan_filtering(struct dsa_switch *ds, int port,
  			      bool vlan_filtering,
  			      struct netlink_ext_ack *extack)
-@@ -1051,6 +1198,17 @@ int qca8k_port_vlan_filtering(struct dsa
+@@ -1051,6 +1272,17 @@ int qca8k_port_vlan_filtering(struct dsa
  	struct qca8k_priv *priv = ds->priv;
  	int ret;
  
@@ -797,7 +929,7 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
  	if (vlan_filtering) {
  		ret = qca8k_rmw(priv, QCA8K_PORT_LOOKUP_CTRL(port),
  				QCA8K_PORT_LOOKUP_VLAN_MODE_MASK,
-@@ -1064,6 +1222,46 @@ int qca8k_port_vlan_filtering(struct dsa
+@@ -1064,6 +1296,46 @@ int qca8k_port_vlan_filtering(struct dsa
  	return ret;
  }
  
@@ -844,7 +976,7 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
  int qca8k_port_vlan_add(struct dsa_switch *ds, int port,
  			const struct switchdev_obj_port_vlan *vlan,
  			struct netlink_ext_ack *extack)
-@@ -1073,6 +1271,59 @@ int qca8k_port_vlan_add(struct dsa_switc
+@@ -1073,6 +1345,59 @@ int qca8k_port_vlan_add(struct dsa_switc
  	struct qca8k_priv *priv = ds->priv;
  	int ret;
  
@@ -904,7 +1036,7 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
  	ret = qca8k_vlan_add(priv, port, vlan->vid, untagged);
  	if (ret) {
  		dev_err(priv->dev, "Failed to add VLAN to port %d (%d)", port, ret);
-@@ -1080,26 +1331,77 @@ int qca8k_port_vlan_add(struct dsa_switc
+@@ -1080,26 +1405,77 @@ int qca8k_port_vlan_add(struct dsa_switc
  	}
  
  	if (pvid) {
@@ -923,10 +1055,7 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
 +
 +	return ret;
 +}
- 
--		ret = qca8k_write(priv, QCA8K_REG_PORT_VLAN_CTRL0(port),
--				  QCA8K_PORT_VLAN_CVID(vlan->vid) |
--				  QCA8K_PORT_VLAN_SVID(vlan->vid));
++
 +int qca8k_tag_8021q_vlan_add(struct dsa_switch *ds, int port, u16 vid,
 +			     u16 flags)
 +{
@@ -941,7 +1070,10 @@ Source: kuncy7/openwrt-nss-edma bb783538744ff9f2b924da8af8288eab409d5cf1.
 +			vid, port, ret);
 +		return ret;
 +	}
-+
+ 
+-		ret = qca8k_write(priv, QCA8K_REG_PORT_VLAN_CTRL0(port),
+-				  QCA8K_PORT_VLAN_CVID(vlan->vid) |
+-				  QCA8K_PORT_VLAN_SVID(vlan->vid));
 +	if (pvid) {
 +		priv->tag_8021q_pvid[port] = vid;
 +		ret = qca8k_commit_pvid(ds, port,
