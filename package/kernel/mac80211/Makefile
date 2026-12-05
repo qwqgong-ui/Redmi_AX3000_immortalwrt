@@ -317,8 +317,8 @@ MAKE_OPTS:= \
 
 # kbuild >= 6.15 ignores EXTRA_CFLAGS, and backports folds $(CFLAGS) into
 # NOSTDINC_FLAGS (Makefile.kernel), so the staged qca-nss-drv include path
-# must travel via CFLAGS.
-ifdef CONFIG_ATH11K_NSS_SUPPORT
+# must travel via CFLAGS whenever either ath11k or mac80211 NSS support is enabled.
+ifneq ($(CONFIG_ATH11K_NSS_SUPPORT)$(CONFIG_PACKAGE_MAC80211_NSS_SUPPORT),)
   # qca-nss-clients staging carries nss_wifi_meshmgr.h for the ath11k
   # mesh offload path; the directory only exists once qca-nss-clients is
   # staged, which the kmod-qca-nss-drv-wifi-meshmgr dependency guarantees.
@@ -330,7 +330,7 @@ ifdef CONFIG_ATH11K_NSS_SUPPORT
   # firmware lines lack on the UNPREFIXED NSS_FIRMWARE_VERSION_11_4 and
   # NSS_FIRMWARE_VERSION_12_2 macros (qca-nss-drv itself builds with them;
   # patch 0144 shrinks struct nss_wifili_peer_ctrl_stats from 212 to 196
-  # bytes for 12.2), so ath11k must see the exact same definitions.
+  # bytes for 12.2), so mac80211/ath11k must see the exact same definitions.
   MAKE_OPTS += CFLAGS="-I$(STAGING_DIR)/usr/include/qca-nss-drv$(if $(CONFIG_ATH11K_NSS_MESH_SUPPORT), -I$(STAGING_DIR)/usr/include/qca-nss-clients)$(if $(CONFIG_NSS_FIRMWARE_VERSION_11_4), -DCONFIG_NSS_FIRMWARE_VERSION_11_4 -DNSS_FIRMWARE_VERSION_11_4)$(if $(CONFIG_NSS_FIRMWARE_VERSION_12_2), -DCONFIG_NSS_FIRMWARE_VERSION_12_2 -DNSS_FIRMWARE_VERSION_12_2)"
 endif
 

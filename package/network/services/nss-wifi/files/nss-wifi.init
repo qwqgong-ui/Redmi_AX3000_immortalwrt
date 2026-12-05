@@ -48,11 +48,11 @@ configure_empty_pool_high_water() {
 	local config=/proc/sys/dev/nss/n2hcfg
 
 	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || return 0
-	[ "$(cat "$config/n2h_empty_pool_buf_core0")" = 4096 ] || return 0
-	[ "$(cat "$config/n2h_low_water_core0")" = 2048 ] || return 0
-	[ "$(cat "$config/n2h_high_water_core0")" = 4096 ] || return 0
+	[ "$(cat "$config/n2h_empty_pool_buf_core0" 2>/dev/null)" = 4096 ] || return 0
+	[ "$(cat "$config/n2h_low_water_core0" 2>/dev/null)" = 2048 ] || return 0
+	[ "$(cat "$config/n2h_high_water_core0" 2>/dev/null)" = 4096 ] || return 0
 	printf '%s\n' 5120 > "$config/n2h_high_water_core0" || return 1
-	[ "$(cat "$config/n2h_high_water_core0")" = 5120 ] || return 1
+	[ "$(cat "$config/n2h_high_water_core0" 2>/dev/null)" = 5120 ] || return 1
 	logger -t nss-wifi 'NSS empty-buffer high water set to 5120'
 }
 

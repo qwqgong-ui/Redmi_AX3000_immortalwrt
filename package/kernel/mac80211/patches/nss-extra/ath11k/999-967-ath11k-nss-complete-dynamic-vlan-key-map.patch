@@ -1,0 +1,81 @@
+Subject: [PATCH] ath11k: nss: support the full dynamic VLAN key map
+
+Reject invalid VLAN IDs and absent maps, and allocate all 127 usable
+group-key indices on both 32-bit and 64-bit hosts (0xFFFFFFFFL only
+initialized bits 0..31 of each 64-bit word on AArch64). Keep the bitmap
+search and allocation under the same data lock instead of scanning
+free_groupidx_map[] locklessly before __ffs64().
+
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -8,6 +8,7 @@
+ #include <net/cfg80211.h>
+ #include <linux/etherdevice.h>
+ #include <linux/if_vlan.h>
++#include <linux/bitmap.h>
+ #include <linux/bitfield.h>
+ #include <linux/inetdevice.h>
+ #include <net/if_inet6.h>
+@@ -4595,20 +4596,17 @@ static int ath11k_get_vlan_groupkey_index(struct ath11k_vif *arvif,
+ 					  struct ieee80211_key_conf *key)
+ {
+ 	struct ath11k *ar = arvif->ar;
+-	int map_idx = 0;
+-	int free_bit;
+-
+-	for (map_idx = 0; map_idx < ATH11K_FREE_GROUP_IDX_MAP_MAX; map_idx++)
+-		if (arvif->free_groupidx_map[map_idx] != 0)
+-			break;
+-
+-	if (map_idx == ATH11K_FREE_GROUP_IDX_MAP_MAX)
+-		return -ENOSPC;
++	unsigned long free_bit;
+ 
+ 	spin_lock_bh(&ar->data_lock);
+ 	/* select the first free key index */
+-	free_bit = __ffs64(arvif->free_groupidx_map[map_idx]);
+-	key->hw_key_idx = (map_idx * ATH11K_FREE_GROUP_IDX_MAP_BITS) + free_bit;
++	free_bit = find_first_bit(arvif->free_groupidx_map,
++				  ATH11K_GROUP_KEYS_NUM_MAX);
++	if (free_bit == ATH11K_GROUP_KEYS_NUM_MAX) {
++		spin_unlock_bh(&ar->data_lock);
++		return -ENOSPC;
++	}
++	key->hw_key_idx = free_bit;
+ 	/* clear the selected bit from free index map */
+ 	clear_bit(key->hw_key_idx, arvif->free_groupidx_map);
+ 	spin_unlock_bh(&ar->data_lock);
+@@ -4642,6 +4640,8 @@ static int ath11k_mac_op_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
+ 
+ 	if (key->keyidx > WMI_MAX_KEY_INDEX)
+ 		return -ENOSPC;
++	if (key->vlan_id >= VLAN_VID_MASK)
++		return -EINVAL;
+ 
+ 	arvif = ath11k_vif_to_arvif(vif);
+ 
+@@ -4675,6 +4675,11 @@ static int ath11k_mac_op_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
+ 		}
+ 	}
+ 
++	if (key->vlan_id && !arvif->vlan_keyid_map) {
++		ret = -EINVAL;
++		goto exit;
++	}
++
+ 	/* the peer should not disappear in mid-way (unless FW goes awry) since
+ 	 * we already hold conf_mutex. we just make sure its there now.
+ 	 */
+@@ -7635,10 +7640,9 @@ static int ath11k_mac_op_add_interface(struct ieee80211_hw *hw,
+ 
+ 	spin_lock_bh(&ar->data_lock);
+ 	/* Configure vlan specific parameters */
+-	for (i = 0; i < ATH11K_FREE_GROUP_IDX_MAP_MAX; i++)
+-		arvif->free_groupidx_map[i] = 0xFFFFFFFFL;
++	bitmap_fill(arvif->free_groupidx_map, ATH11K_GROUP_KEYS_NUM_MAX);
+ 	/* Group idx 0 is not valid for VLAN*/
+-	arvif->free_groupidx_map[0] &= ~(1L);
++	clear_bit(0, arvif->free_groupidx_map);
+ 	spin_unlock_bh(&ar->data_lock);
+ 
+ 	arvif->vlan_keyid_map = kcalloc(VLAN_N_VID,

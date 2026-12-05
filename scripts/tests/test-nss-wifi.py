@@ -460,7 +460,19 @@ def test_ax3000_n2h_tuning():
             exp_defer = "2" if board == "redmi,ax3000" else "0"
             assert (n2h / "gro_flush_timeout").read_text().strip() == exp_gro
             assert (n2h / "napi_defer_hard_irqs").read_text().strip() == exp_defer
-    print("PASS AX3000 N2H tuning: high_water=5120, queue_limit=1024, GRO batching, board & watermark guards")
+    with tempfile.TemporaryDirectory(prefix="nss-n2h-missing-") as tmp:
+        base = Path(tmp)
+        sysinfo = base / "tmp/sysinfo"
+        sysinfo.mkdir(parents=True)
+        (sysinfo / "board_name").write_text("redmi,ax3000\n")
+        script = INIT.read_text().replace(". /lib/functions.sh", ":")
+        script = script.replace("/tmp/sysinfo", str(sysinfo))
+        script = script.replace("/proc/", str(base / "proc") + "/")
+        res = subprocess.run(["sh"], input="logger() { :; }\n" + script +
+                             "\nconfigure_empty_pool_high_water\nconfigure_n2h_queue_limit\n",
+                             text=True, capture_output=True)
+        assert res.returncode == 0 and res.stderr == "", (res.returncode, res.stderr)
+    print("PASS AX3000 N2H tuning: high_water=5120, queue_limit=1024, GRO batching, board/watermark/missing guards")
 
 
 if __name__ == "__main__":
