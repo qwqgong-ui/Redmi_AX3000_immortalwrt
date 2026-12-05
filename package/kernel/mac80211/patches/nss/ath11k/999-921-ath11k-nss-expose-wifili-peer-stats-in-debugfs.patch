@@ -66,7 +66,7 @@ index f71dc02..7d59ed7 100644
 +			 stats.tx_failed_retries);
 +	len += scnprintf(buf + len, size - len, "tx_multiple_retries %u\n",
 +			 stats.tx_multiple_retries);
-+#ifndef NSS_FIRMWARE_VERSION_11_4
++#if !defined(NSS_FIRMWARE_VERSION_11_4) && !defined(NSS_FIRMWARE_VERSION_12_2)
 +	len += scnprintf(buf + len, size - len, "tx_mpdu_retries %u\n",
 +			 stats.tx_mpdu_retries);
 +	len += scnprintf(buf + len, size - len, "tx_mpdu_total_retries %u\n",
@@ -113,7 +113,7 @@ diff --git a/drivers/net/wireless/ath/ath11k/nss.c b/drivers/net/wireless/ath/at
 index 6d906bc..66a49d3 100644
 --- a/drivers/net/wireless/ath/ath11k/nss.c
 +++ b/drivers/net/wireless/ath/ath11k/nss.c
-@@ -205,6 +205,29 @@ static void ath11k_nss_get_peer_stats(struct ath11k_base *ab, struct nss_wifili_
+@@ -205,6 +205,31 @@ static void ath11k_nss_get_peer_stats(struct ath11k_base *ab, struct nss_wifili_
  			pstats->rx.err.decrypt_err;
  		peer->nss.nss_stats->rx_dropped += rx_dropped;
  
@@ -125,10 +125,12 @@ index 6d906bc..66a49d3 100644
 +			pstats->retry.tx_failed_retry_count;
 +		peer->nss.nss_stats->tx_multiple_retries +=
 +			pstats->retry.tx_multiple_retry_count;
++#ifndef NSS_FIRMWARE_VERSION_12_2
 +		peer->nss.nss_stats->tx_mpdu_retries +=
 +			pstats->retry.tx_mpdu_retry_count;
 +		peer->nss.nss_stats->tx_mpdu_total_retries +=
 +			pstats->retry.tx_mpdu_total_retry_count;
++#endif
 +#endif
 +		peer->nss.nss_stats->rx_amsdu += pstats->rx.amsdu_cnt;
 +		peer->nss.nss_stats->rx_non_amsdu += pstats->rx.non_amsdu_cnt;

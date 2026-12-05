@@ -428,8 +428,44 @@ int main(void) {
               ("IPv4/IPv6 enabled" if supported else "unsupported protocols") + ")")
 
 
+def test_ax3000_n2h_tuning():
+    for board, init_high, exp_high, exp_qlim in (
+        ("redmi,ax3000", "4096", "5120", "1024"),
+        ("redmi,ax3000", "3072", "3072", "1024"),
+        ("other,board", "4096", "4096", "256"),
+    ):
+        with tempfile.TemporaryDirectory(prefix="nss-n2h-test-") as tmp:
+            base = Path(tmp)
+            sysinfo = base / "tmp/sysinfo"
+            sysinfo.mkdir(parents=True)
+            (sysinfo / "board_name").write_text(board + "\n")
+            n2h = base / "proc/sys/dev/nss/n2hcfg"
+            n2h.mkdir(parents=True)
+            (n2h / "n2h_empty_pool_buf_core0").write_text("4096\n")
+            (n2h / "n2h_low_water_core0").write_text("2048\n")
+            (n2h / "n2h_high_water_core0").write_text(init_high + "\n")
+            (n2h / "n2h_queue_limit_core0").write_text("256\n")
+            (n2h / "gro_flush_timeout").write_text("0\n")
+            (n2h / "napi_defer_hard_irqs").write_text("0\n")
+            script = INIT.read_text().replace(". /lib/functions.sh", ":")
+            script = script.replace("/tmp/sysinfo", str(sysinfo))
+            script = script.replace("/proc/", str(base / "proc") + "/")
+            harness = "logger() { :; }\n"
+            cmds = "\nconfigure_empty_pool_high_water\nconfigure_n2h_queue_limit\nconfigure_n2h_gro_batching 20000 2\n"
+            res = subprocess.run(["sh"], input=harness + script + cmds, text=True, capture_output=True)
+            assert res.returncode == 0, (board, init_high, res.stderr)
+            assert (n2h / "n2h_high_water_core0").read_text().strip() == exp_high
+            assert (n2h / "n2h_queue_limit_core0").read_text().strip() == exp_qlim
+            exp_gro = "20000" if board == "redmi,ax3000" else "0"
+            exp_defer = "2" if board == "redmi,ax3000" else "0"
+            assert (n2h / "gro_flush_timeout").read_text().strip() == exp_gro
+            assert (n2h / "napi_defer_hard_irqs").read_text().strip() == exp_defer
+    print("PASS AX3000 N2H tuning: high_water=5120, queue_limit=1024, GRO batching, board & watermark guards")
+
+
 if __name__ == "__main__":
     test_boot()
+    test_ax3000_n2h_tuning()
     if len(sys.argv) == 2:
         test_registration(Path(sys.argv[1]))
         test_rps(Path(sys.argv[1]))

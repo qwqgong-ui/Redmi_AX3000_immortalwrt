@@ -88,14 +88,33 @@ def main():
     with tempfile.TemporaryDirectory(prefix='nss-peer-geometry-') as directory:
         source = Path(directory) / 'peer.c'
         source.write_text(SHIM + definitions + TEST.replace('GUARD', handler[start:stop]))
-        for define in ('NSS_FIRMWARE_VERSION_11_4', 'NSS_FIRMWARE_VERSION_12_2', 'NSS_FIRMWARE_VERSION_DEFAULT'):
+        expected_sizes = (
+            ('NSS_FIRMWARE_VERSION_11_4', 176),
+            ('NSS_FIRMWARE_VERSION_12_2', 196),
+            ('NSS_FIRMWARE_VERSION_DEFAULT', 212),
+        )
+        for define, expected_size in expected_sizes:
             binary = Path(directory) / define
+            size_check = (
+                f'_Static_assert(sizeof(struct nss_wifili_peer_ctrl_stats) == {expected_size}, '
+                f'"unexpected nss_wifili_peer_ctrl_stats size for {define}");\n'
+            )
+            source.write_text(SHIM + definitions + size_check + TEST.replace('GUARD', handler[start:stop]))
             subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-g', '-O1',
                             '-D' + define, '-fsanitize=address,undefined',
                             '-fno-omit-frame-pointer', '-fno-pie', '-no-pie',
                             '-Werror=implicit-function-declaration', str(source), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True,
                            env={**os.environ, 'UBSAN_OPTIONS': 'halt_on_error=1'})
+
+    repo_root = Path(__file__).resolve().parents[2]
+    mac_makefile = (repo_root / 'package/kernel/mac80211/Makefile').read_text()
+    ath_mk = (repo_root / 'package/kernel/mac80211/ath.mk').read_text()
+    clients_makefile = (repo_root / 'package/kernel/qca-nss-clients/Makefile').read_text()
+    assert '-DNSS_FIRMWARE_VERSION_12_2' in mac_makefile, 'mac80211/Makefile missing -DNSS_FIRMWARE_VERSION_12_2'
+    assert 'CONFIG_NSS_FIRMWARE_VERSION_12_2' in ath_mk, 'mac80211/ath.mk missing CONFIG_NSS_FIRMWARE_VERSION_12_2'
+    assert '-DNSS_FIRMWARE_VERSION_12_2' in clients_makefile, 'qca-nss-clients/Makefile missing -DNSS_FIRMWARE_VERSION_12_2'
+    print('PASS WIFILI 12.2 ABI build flags: mac80211, ath.mk, and qca-nss-clients match qca-nss-drv')
 
 
 if __name__ == '__main__':

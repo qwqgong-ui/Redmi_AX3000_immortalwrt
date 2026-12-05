@@ -14,7 +14,8 @@ PKG_FLAGS:=nonshared
 PKG_CONFIG_DEPENDS:=CONFIG_PACKAGE_kmod-qca-nss-drv-bridge-mgr \
   CONFIG_PACKAGE_kmod-qca-nss-drv-qdisc CONFIG_PACKAGE_kmod-qca-nss-drv-igs \
   CONFIG_PACKAGE_kmod-qca-nss-drv-pppoe CONFIG_NSS_FIRMWARE_VERSION_11_4 \
-  CONFIG_NSS_DRV_WIFIOFFLOAD_ENABLE CONFIG_PACKAGE_kmod-qca-nss-drv-mirror
+  CONFIG_NSS_FIRMWARE_VERSION_12_2 CONFIG_NSS_DRV_WIFIOFFLOAD_ENABLE \
+  CONFIG_PACKAGE_kmod-qca-nss-drv-mirror
 
 # Qualcomm nss-clients 51be82d, with the non-PPE Linux 6.12 compatibility
 # changes from qosmio/nss-packages 0d970dbf0185e3f53709bd803e8a466598023c57.
@@ -125,6 +126,9 @@ NSS_CLIENTS_CFLAGS+=-DNSS_QDISC_WIFI_SUPPORT
 endif
 ifneq ($(CONFIG_NSS_FIRMWARE_VERSION_11_4),)
 NSS_CLIENTS_CFLAGS+=-DNSS_FIRMWARE_VERSION_11_4
+endif
+ifneq ($(CONFIG_NSS_FIRMWARE_VERSION_12_2),)
+NSS_CLIENTS_CFLAGS+=-DNSS_FIRMWARE_VERSION_12_2
 endif
 
 define Build/Compile

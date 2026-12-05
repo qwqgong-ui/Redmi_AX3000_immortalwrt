@@ -5,11 +5,13 @@ sat at ~12 MiB MemAvailable, which kept tripping userspace OOM guards.
 
 - TX completion rings/idr pool and the in-flight cap: 8192 -> 2048
   (NSS offloads TX; the host ring only sees exceptions)
-- RXDMA monitor status ring: 512 -> 128
+- RXDMA monitor status ring: 512 -> 256 (128 starved 5 GHz under burst load,
+  tripping mon_status_buf_ring_empty_cnt)
 - WBM idle link descriptors budgeted for 48 clients per radio instead of
   DP_NUM_CLIENTS_MAX (64), which halves the rounded descriptor bank
 
-These are the same sizes the previous (6.12) low-memory build ran with.
+These match the 256 MiB low-memory budget while avoiding 5 GHz monitor
+status ring starvation.
 
 --- a/drivers/net/wireless/ath/ath11k/core.c
 +++ b/drivers/net/wireless/ath/ath11k/core.c
@@ -29,7 +31,7 @@ These are the same sizes the previous (6.12) low-memory build ran with.
  		.rxdma_nss_refill_ring_size = 1816,
  		.rxdma_err_dst_ring_size = 128,
 -		.rxdma_mon_status_ring_size = 512,
-+		.rxdma_mon_status_ring_size = 128,
++		.rxdma_mon_status_ring_size = 256,
  		.rxdma_monitor_buf_ring_size = 128,
  		.rxdma_monitor_dst_ring_size = 128,
  		.rxdma_monitor_desc_ring_size = 128,

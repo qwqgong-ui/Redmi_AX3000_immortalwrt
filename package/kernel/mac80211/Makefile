@@ -326,13 +326,12 @@ ifdef CONFIG_ATH11K_NSS_SUPPORT
   # ath11k NSS patches key the differing decode paths on
   # CONFIG_NSS_FIRMWARE_VERSION_11_4, which kbuild does not export to
   # external modules, so pass it explicitly.
-  # The qca-nss-drv export headers gate the struct fields the 11.4 firmware
-  # lacks on the UNPREFIXED NSS_FIRMWARE_VERSION_11_4 macro (the drv itself
-  # builds with it), so ath11k must see the same definition. 12.5 against
-  # 12.2 is not a build-time matter any more: the drv reads the line from
-  # the firmware it loaded and ath11k walks the per-peer stats through
-  # nss_wifili_peer_ctrl_stats_get() (nss-extra/ath11k/999-9973).
-  MAKE_OPTS += CFLAGS="-I$(STAGING_DIR)/usr/include/qca-nss-drv$(if $(CONFIG_ATH11K_NSS_MESH_SUPPORT), -I$(STAGING_DIR)/usr/include/qca-nss-clients)$(if $(CONFIG_NSS_FIRMWARE_VERSION_11_4), -DCONFIG_NSS_FIRMWARE_VERSION_11_4 -DNSS_FIRMWARE_VERSION_11_4)"
+  # The qca-nss-drv export headers gate the struct fields the 11.4 and 12.2
+  # firmware lines lack on the UNPREFIXED NSS_FIRMWARE_VERSION_11_4 and
+  # NSS_FIRMWARE_VERSION_12_2 macros (qca-nss-drv itself builds with them;
+  # patch 0144 shrinks struct nss_wifili_peer_ctrl_stats from 212 to 196
+  # bytes for 12.2), so ath11k must see the exact same definitions.
+  MAKE_OPTS += CFLAGS="-I$(STAGING_DIR)/usr/include/qca-nss-drv$(if $(CONFIG_ATH11K_NSS_MESH_SUPPORT), -I$(STAGING_DIR)/usr/include/qca-nss-clients)$(if $(CONFIG_NSS_FIRMWARE_VERSION_11_4), -DCONFIG_NSS_FIRMWARE_VERSION_11_4 -DNSS_FIRMWARE_VERSION_11_4)$(if $(CONFIG_NSS_FIRMWARE_VERSION_12_2), -DCONFIG_NSS_FIRMWARE_VERSION_12_2 -DNSS_FIRMWARE_VERSION_12_2)"
 endif
 
 define ConfigVars

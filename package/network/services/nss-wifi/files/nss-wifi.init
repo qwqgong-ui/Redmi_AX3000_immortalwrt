@@ -51,9 +51,9 @@ configure_empty_pool_high_water() {
 	[ "$(cat "$config/n2h_empty_pool_buf_core0")" = 4096 ] || return 0
 	[ "$(cat "$config/n2h_low_water_core0")" = 2048 ] || return 0
 	[ "$(cat "$config/n2h_high_water_core0")" = 4096 ] || return 0
-	printf '%s\n' 3072 > "$config/n2h_high_water_core0" || return 1
-	[ "$(cat "$config/n2h_high_water_core0")" = 3072 ] || return 1
-	logger -t nss-wifi 'NSS empty-buffer high water set to 3072'
+	printf '%s\n' 5120 > "$config/n2h_high_water_core0" || return 1
+	[ "$(cat "$config/n2h_high_water_core0")" = 5120 ] || return 1
+	logger -t nss-wifi 'NSS empty-buffer high water set to 5120'
 }
 
 configure_n2h_queue_limit() {
@@ -61,9 +61,9 @@ configure_n2h_queue_limit() {
 
 	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || return 0
 	[ -w "$config/n2h_queue_limit_core0" ] || return 0
-	printf '%s\n' 512 > "$config/n2h_queue_limit_core0" || return 1
-	[ "$(cat "$config/n2h_queue_limit_core0")" = 512 ] || return 1
-	logger -t nss-wifi 'NSS N2H queue limit set to 512'
+	printf '%s\n' 1024 > "$config/n2h_queue_limit_core0" || return 1
+	[ "$(cat "$config/n2h_queue_limit_core0")" = 1024 ] || return 1
+	logger -t nss-wifi 'NSS N2H queue limit set to 1024'
 }
 
 configure_n2h_gro_batching() {
