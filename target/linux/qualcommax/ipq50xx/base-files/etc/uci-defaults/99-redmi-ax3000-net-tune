@@ -3,6 +3,7 @@
 [ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || exit 0
 
 uci -q set firewall.@defaults[0].auto_helper='0'
+uci -q set firewall.@defaults[0].synflood_protect='1'
 uci -q commit firewall
 
 [ -x /etc/init.d/ax3000-irq-affinity ] && /etc/init.d/ax3000-irq-affinity enable

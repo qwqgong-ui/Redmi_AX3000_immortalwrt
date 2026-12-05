@@ -185,7 +185,7 @@
 +	return;
 +
 +invalid:
-+	ath11k_warn(ab, "invalid NSS RX rate preamble %u mcs %u nss %u bw %u gi %u rate %u chains %u\n",
-+		    preamble_type, mcs, nss, ppdu_info->bw, ppdu_info->gi,
-+		    ppdu_info->rate, ar->num_rx_chains);
++	ath11k_dbg(ab, ATH11K_DBG_NSS, "invalid NSS RX rate preamble %u mcs %u nss %u bw %u gi %u rate %u chains %u\n",
++		   preamble_type, mcs, nss, ppdu_info->bw, ppdu_info->gi,
++		   ppdu_info->rate, ar->num_rx_chains);
 +}

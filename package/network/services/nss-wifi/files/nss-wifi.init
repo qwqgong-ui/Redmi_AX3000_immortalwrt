@@ -89,14 +89,10 @@ set_ax3000_nss_clock() {
 }
 
 start() {
-	local enabled monitor_test relay_trace rps_hash_bitmap n2h_gro_flush_timeout n2h_napi_defer_hard_irqs ready=0 attempts=0 failed=0
+	local enabled rps_hash_bitmap n2h_gro_flush_timeout n2h_napi_defer_hard_irqs ready=0 attempts=0 failed=0
 	. /lib/functions.sh
 	config_load nss-wifi
 	config_get_bool enabled main enabled 1
-	# Explicit target validation; normal boot keeps concurrent monitor off.
-	config_get_bool monitor_test main monitor_test 0
-	# Rate-limited EAPOL/relay trace from the first association onward.
-	config_get_bool relay_trace main relay_trace 0
 	config_get rps_hash_bitmap main rps_hash_bitmap 1
 	config_get n2h_gro_flush_timeout main n2h_gro_flush_timeout 20000
 	config_get n2h_napi_defer_hard_irqs main n2h_napi_defer_hard_irqs 2
@@ -148,7 +144,7 @@ start() {
 		if [ -f "/lib/modules/$(uname -r)/qca-nss-pppoe.ko" ]; then
 			modprobe qca-nss-pppoe || failed=1
 		fi
-		insmod ath11k nss_offload=1 frame_mode=2 nss_relay_trace="$relay_trace" nss_monitor_test="$monitor_test" || return 1
+		insmod ath11k nss_offload=1 frame_mode=2 || return 1
 		logger -t nss-wifi 'NSS core ready; loading ath11k with wireless offload'
 	else
 		# Keep ath11k's default Ethernet decapsulation on the host path.

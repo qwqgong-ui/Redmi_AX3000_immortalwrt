@@ -20,7 +20,6 @@ INIT = ROOT / "package/network/services/nss-wifi/files/nss-wifi.init"
 def test_boot():
     cases = [
         ("enabled", 1, True, False, "", 0),
-        ("monitor-validation", 1, True, False, "", 0),
         ("disabled", 0, False, False, "", 0),
         ("firmware-timeout", 1, False, False, "", 0),
         ("core-already-loaded", 1, True, True, "", 0),
@@ -33,7 +32,6 @@ def test_boot():
         ("rx-irq-write-failure", 1, True, False, "", 0),
         ("single-cpu", 1, True, False, "", 0),
         ("missing-rx-irq", 1, True, False, "", 0),
-        ("relay-trace", 1, True, False, "", 0),
     ]
     for name, enabled, ready, loaded, fail, expected in cases:
         with tempfile.TemporaryDirectory(prefix="nss-boot-test-") as tmp:
@@ -72,8 +70,6 @@ config_load() { :; }
 config_get_bool() {
     case "$1" in
         enabled) enabled="$TEST_ENABLED" ;;
-        monitor_test) monitor_test="$TEST_MONITOR" ;;
-        relay_trace) relay_trace="$TEST_TRACE" ;;
         *) return 1 ;;
     esac
 }
@@ -95,8 +91,7 @@ insmod() {
     fi
 }
 '''
-            env = dict(os.environ, TEST_ENABLED=str(enabled), TEST_MONITOR=str(int(name == "monitor-validation")),
-                       TEST_TRACE=str(int(name == "relay-trace")),
+            env = dict(os.environ, TEST_ENABLED=str(enabled),
                        READY=str(int(ready)), FAIL=fail, MODULES=str(modules),
                        CALLS=str(base / "calls"))
             result = subprocess.run(["sh"], input=harness + script + "\nstart\n",
@@ -105,9 +100,7 @@ insmod() {
             calls = (base / "calls").read_text().splitlines()
             if not fail:
                 mode = int(enabled and ready)
-                suffix = (f" nss_relay_trace={int(name == 'relay-trace')}"
-                          f" nss_monitor_test={int(name == 'monitor-validation')}") if mode else ""
-                assert f"insmod ath11k nss_offload={mode} frame_mode=2" + suffix in calls, name
+                assert f"insmod ath11k nss_offload={mode} frame_mode=2" in calls, name
             if loaded:
                 assert "insmod qca-nss-drv wifi_only=1" not in calls, name
             if name == "firmware-timeout":
@@ -119,7 +112,7 @@ insmod() {
             if name == "ahb-failure":
                 assert "modprobe ath11k_pci" in calls, name
             if name == "bridge-failure":
-                assert "insmod ath11k nss_offload=1 frame_mode=2 nss_relay_trace=0 nss_monitor_test=0" in calls, name
+                assert "insmod ath11k nss_offload=1 frame_mode=2" in calls, name
                 assert "modprobe ath11k_ahb" in calls, name
             steered = enabled and ready and name not in ("core-load-failure", "dependency-failure",
                 "rx-config-failure", "rx-irq-write-failure", "single-cpu", "missing-rx-irq")
