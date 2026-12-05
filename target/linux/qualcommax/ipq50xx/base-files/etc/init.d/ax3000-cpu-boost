@@ -1,0 +1,39 @@
+#!/bin/sh /etc/rc.common
+
+START=99
+STOP=01
+
+start() {
+	local cpufreq=/sys/devices/system/cpu/cpufreq
+	local policy="$cpufreq/policy0"
+
+	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || return 0
+	grep -qw 1200000 "$policy/scaling_boost_frequencies" 2>/dev/null || return 0
+	{
+		printf '%s\n' performance > "$policy/scaling_governor" &&
+		printf '%s\n' 1 > "$cpufreq/boost" &&
+		printf '%s\n' 1200000 > "$policy/scaling_max_freq" &&
+		printf '%s\n' 1200000 > "$policy/scaling_min_freq"
+	} || {
+		stop
+		return 1
+	}
+	for attempt in 1 2 3 4 5; do
+		if [ "$(cat "$policy/scaling_cur_freq")" = 1200000 ]; then
+			logger -t ax3000-cpu-boost 'CPU default enabled at 1200 MHz'
+			return 0
+		fi
+		sleep 1
+	done
+	stop
+	return 1
+}
+
+stop() {
+	local cpufreq=/sys/devices/system/cpu/cpufreq
+
+	[ -w "$cpufreq/boost" ] || return 0
+	printf '%s\n' 1008000 > "$cpufreq/policy0/scaling_min_freq" &&
+		printf '%s\n' 0 > "$cpufreq/boost" &&
+		printf '%s\n' 1008000 > "$cpufreq/policy0/scaling_max_freq"
+}

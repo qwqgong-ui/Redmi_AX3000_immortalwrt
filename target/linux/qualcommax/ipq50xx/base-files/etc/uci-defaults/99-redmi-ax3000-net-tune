@@ -6,5 +6,6 @@ uci -q set firewall.@defaults[0].auto_helper='0'
 uci -q commit firewall
 
 [ -x /etc/init.d/ax3000-irq-affinity ] && /etc/init.d/ax3000-irq-affinity enable
+[ -x /etc/init.d/ax3000-cpu-boost ] && /etc/init.d/ax3000-cpu-boost enable
 
 exit 0

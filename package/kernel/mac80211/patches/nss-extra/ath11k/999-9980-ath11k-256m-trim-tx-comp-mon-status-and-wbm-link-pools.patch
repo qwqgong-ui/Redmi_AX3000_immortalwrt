@@ -1,0 +1,70 @@
+Subject: [PATCH] wifi: ath11k: trim 256M profile TX completion, monitor status and WBM link pools
+
+On the 256 MiB Redmi AX3000 only about 170 MiB is usable and the system
+sat at ~12 MiB MemAvailable, which kept tripping userspace OOM guards.
+
+- TX completion rings/idr pool and the in-flight cap: 8192 -> 2048
+  (NSS offloads TX; the host ring only sees exceptions)
+- RXDMA monitor status ring: 512 -> 128
+- WBM idle link descriptors budgeted for 48 clients per radio instead of
+  DP_NUM_CLIENTS_MAX (64), which halves the rounded descriptor bank
+
+These are the same sizes the previous (6.12) low-memory build ran with.
+
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -107,8 +107,8 @@
+ 		.id = ATH11K_MEM_PROFILE_256M,
+ 		.name = "256M",
+ 		.fw_mem_mode = ATH11K_QMI_TARGET_MEM_MODE_512M,
+-		.tx_comp_ring_size = 8192,
+-		.tx_comp_max_allowed = 8192,
++		.tx_comp_ring_size = 2048,
++		.tx_comp_max_allowed = 2048,
+ 		.rxdma_buf_ring_size = 512,
+ 		.rxdma_buf_ring_size_qcn6122 = 1024,
+ 		.nss_rx_swdesc = 1536,
+@@ -116,7 +116,7 @@
+ 		.rxdma_refill_ring_size = 2048,
+ 		.rxdma_nss_refill_ring_size = 1816,
+ 		.rxdma_err_dst_ring_size = 128,
+-		.rxdma_mon_status_ring_size = 512,
++		.rxdma_mon_status_ring_size = 128,
+ 		.rxdma_monitor_buf_ring_size = 128,
+ 		.rxdma_monitor_dst_ring_size = 128,
+ 		.rxdma_monitor_desc_ring_size = 128,
+--- a/drivers/net/wireless/ath/ath11k/dp.c
++++ b/drivers/net/wireless/ath/ath11k/dp.c
+@@ -695,21 +695,29 @@
+ static int ath11k_wbm_idle_ring_setup(struct ath11k_base *ab, u32 *n_link_desc)
+ {
+ 	struct ath11k_dp *dp = &ab->dp;
++	u32 n_tids = DP_NUM_TIDS_MAX;
+ 	u32 n_mpdu_link_desc, n_mpdu_queue_desc;
+ 	u32 n_tx_msdu_link_desc, n_rx_msdu_link_desc;
+ 	int ret = 0;
+ 
+-	n_mpdu_link_desc = (DP_NUM_TIDS_MAX * DP_AVG_MPDUS_PER_TID_MAX) /
++	/* 256 MiB boards: budget the WBM link descriptors for 48 clients per
++	 * radio instead of DP_NUM_CLIENTS_MAX; this halves the rounded
++	 * descriptor bank without limiting station association.
++	 */
++	if (ab->mem_profile->id == ATH11K_MEM_PROFILE_256M)
++		n_tids = 48 * DP_AVG_TIDS_PER_CLIENT;
++
++	n_mpdu_link_desc = (n_tids * DP_AVG_MPDUS_PER_TID_MAX) /
+ 			   HAL_NUM_MPDUS_PER_LINK_DESC;
+ 
+ 	n_mpdu_queue_desc = n_mpdu_link_desc /
+ 			    HAL_NUM_MPDU_LINKS_PER_QUEUE_DESC;
+ 
+-	n_tx_msdu_link_desc = (DP_NUM_TIDS_MAX * DP_AVG_FLOWS_PER_TID *
++	n_tx_msdu_link_desc = (n_tids * DP_AVG_FLOWS_PER_TID *
+ 			       DP_AVG_MSDUS_PER_FLOW) /
+ 			      HAL_NUM_TX_MSDUS_PER_LINK_DESC;
+ 
+-	n_rx_msdu_link_desc = (DP_NUM_TIDS_MAX * DP_AVG_MPDUS_PER_TID_MAX *
++	n_rx_msdu_link_desc = (n_tids * DP_AVG_MPDUS_PER_TID_MAX *
+ 			       DP_AVG_MSDUS_PER_MPDU) /
+ 			      HAL_NUM_RX_MSDUS_PER_LINK_DESC;
+ 

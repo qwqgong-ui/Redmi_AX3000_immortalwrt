@@ -464,6 +464,15 @@
 	reg = <0x0 0x40000000 0x0 0x00800000>;
 };
 
+&cpu_opp_table {
+	opp-1200000000 {
+		opp-hz = /bits/ 64 <1200000000>;
+		opp-microvolt = <1100000>;
+		clock-latency-ns = <200000>;
+		turbo-mode;
+	};
+};
+
 &q6v5_wcss {
 	boot-args = <0x2 4 2 27 0 0>;
 };
