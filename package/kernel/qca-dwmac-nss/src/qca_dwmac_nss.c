@@ -125,6 +125,7 @@ struct dwmac_nss_port {
 	struct net_device *netdev;	/* held while armed */
 	atomic_t rx_kicks;		/* E181: manual RX poll-demand kicks */
 	enum dwmac_nss_port_state state;
+	bool closing;			/* netdev is inside GOING_DOWN/UNREGISTER */
 	bool start_pending;		/* overridden, fw start waits for carrier */
 	bool headroom_added;		/* dp_ops->init() added 32B */
 	netdev_features_t saved_wanted_features;
@@ -343,10 +344,11 @@ static struct dwmac_nss_port *dwmac_nss_port_by_netdev(struct net_device *netdev
 static bool dwmac_nss_in_restore;
 
 /*
- * Reinit the host data path after the firmware owned the GMAC DMA. The
- * close/open cycle is the one supported way to get stmmac's rings and
- * DMA registers back to a known state. Caller holds rtnl and
- * dwmac_nss_lock.
+ * Reinit the host data path after the firmware owned the GMAC DMA.
+ * Reopen stmmac's rings and DMA registers in-place via qca_dwmac_dp_reopen()
+ * instead of dev_close()/dev_open(), which would corrupt dev->close_list on
+ * GOING_DOWN/shutdown and close all DSA user ports attached to the conduit.
+ * Caller holds rtnl and dwmac_nss_lock.
  */
 static void dwmac_nss_host_restore(struct net_device *netdev)
 {
@@ -355,8 +357,7 @@ static void dwmac_nss_host_restore(struct net_device *netdev)
 	ASSERT_RTNL();
 
 	dwmac_nss_in_restore = true;
-	dev_close(netdev);
-	err = dev_open(netdev, NULL);
+	err = qca_dwmac_dp_reopen(netdev);
 	dwmac_nss_in_restore = false;
 	if (err)
 		netdev_warn(netdev, "qca-dwmac-nss: host data plane reopen failed (%d)\n",
@@ -651,7 +652,8 @@ static int dwmac_nss_port_start(struct dwmac_nss_port *port)
 
 err_release:
 	qca_dwmac_dp_release(netdev);
-	dwmac_nss_host_restore(netdev);
+	if (!port->closing && system_state == SYSTEM_RUNNING)
+		dwmac_nss_host_restore(netdev);
 	return -EIO;
 }
 
@@ -756,6 +758,7 @@ static void dwmac_nss_port_unwind(struct dwmac_nss_port *port,
 	    target < DWMAC_NSS_PORT_ARMED) {
 		dev_put(port->netdev);
 		port->netdev = NULL;
+		port->closing = false;
 		port->state = DWMAC_NSS_PORT_IDLE;
 	}
 }
@@ -871,21 +874,25 @@ int nss_dp_start_data_plane(struct net_device *netdev,
 EXPORT_SYMBOL(nss_dp_start_data_plane);
 
 /*
- * nss-drv detaches at rmmod. Its IRQs are already torn down by the time
- * this runs, so firmware messages could only time out: host-side cleanup
- * only, and the interface is bounced to give the host its DMA back.
+ * Detach a port from the NSS data plane back to ARMED.
+ * During live runtime (qca-dsa-nss disable/reconcile), close the firmware
+ * GMAC cleanly to save its DMA ring resume cursors and reopen stmmac in-place
+ * unless the conduit itself is closing. During shutdown/reboot, skip both
+ * firmware messages and host DMA reopen.
  */
 int nss_dp_restore_data_plane(struct net_device *netdev)
 {
 	struct dwmac_nss_port *port;
 	bool need_rtnl = !rtnl_is_locked();
+	bool running = system_state == SYSTEM_RUNNING;
 
 	if (need_rtnl)
 		rtnl_lock();
 	mutex_lock(&dwmac_nss_lock);
 	port = dwmac_nss_port_by_netdev(netdev);
 	if (port && port->state >= DWMAC_NSS_PORT_OVERRIDDEN)
-		dwmac_nss_port_unwind(port, DWMAC_NSS_PORT_ARMED, false, true);
+		dwmac_nss_port_unwind(port, DWMAC_NSS_PORT_ARMED, running,
+				      running && !port->closing);
 	mutex_unlock(&dwmac_nss_lock);
 	if (need_rtnl)
 		rtnl_unlock();
@@ -1500,6 +1507,46 @@ static int dwmac_nss_netdev_event(struct notifier_block *nb,
 	return NOTIFY_DONE;
 }
 
+/*
+ * Track conduit GOING_DOWN / UNREGISTER ahead of qca-dsa-nss (priority 100).
+ * During __dev_close_many() (including dsa_switch_shutdown() on reboot/
+ * sysupgrade), calling dev_close()/dev_open() on the closing conduit from
+ * nss_dp_restore_data_plane() corrupts dev->close_list and re-enters
+ * NETDEV_GOING_DOWN. Record closing here so restore skips the bounce.
+ */
+static int dwmac_nss_closing_event(struct notifier_block *nb,
+				   unsigned long event, void *ptr)
+{
+	struct net_device *netdev = netdev_notifier_info_to_dev(ptr);
+	struct dwmac_nss_port *port;
+
+	if (dwmac_nss_in_restore)
+		return NOTIFY_DONE;
+
+	switch (event) {
+	case NETDEV_GOING_DOWN:
+	case NETDEV_UNREGISTER:
+	case NETDEV_DOWN:
+	case NETDEV_UP:
+		break;
+	default:
+		return NOTIFY_DONE;
+	}
+
+	mutex_lock(&dwmac_nss_lock);
+	port = dwmac_nss_port_by_netdev(netdev);
+	if (port)
+		port->closing = (event == NETDEV_GOING_DOWN ||
+				 event == NETDEV_UNREGISTER);
+	mutex_unlock(&dwmac_nss_lock);
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block dwmac_nss_closing_nb = {
+	.notifier_call = dwmac_nss_closing_event,
+	.priority = 200,
+};
+
 static struct notifier_block dwmac_nss_netdev_nb = {
 	.notifier_call = dwmac_nss_netdev_event,
 };
@@ -1673,9 +1720,15 @@ static int __init qca_dwmac_nss_init(void)
 
 	qca_dwmac_nss_tcsr_set();
 
-	ret = register_netdevice_notifier(&dwmac_nss_netdev_nb);
+	ret = register_netdevice_notifier(&dwmac_nss_closing_nb);
 	if (ret)
 		goto err_free_stats;
+
+	ret = register_netdevice_notifier(&dwmac_nss_netdev_nb);
+	if (ret) {
+		unregister_netdevice_notifier(&dwmac_nss_closing_nb);
+		goto err_free_stats;
+	}
 
 	dwmac_nss_dentry = debugfs_create_dir("qca-dwmac-nss", NULL);
 	debugfs_create_file("status", 0444, dwmac_nss_dentry, NULL,
@@ -1727,6 +1780,7 @@ static void __exit qca_dwmac_nss_exit(void)
 
 	debugfs_remove_recursive(dwmac_nss_dentry);
 	unregister_netdevice_notifier(&dwmac_nss_netdev_nb);
+	unregister_netdevice_notifier(&dwmac_nss_closing_nb);
 	dwmac_nss_gate_drop();
 	for (i = 0; i < NSS_DP_MAX_INTERFACES; i++) {
 		free_percpu(dwmac_nss_ports[i].pcpu_stats);

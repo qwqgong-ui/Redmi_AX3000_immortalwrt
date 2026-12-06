@@ -56,7 +56,7 @@ static DEFINE_MUTEX(owner_lock);
 static struct delayed_work reconcile_work;
 static struct dentry *dentry;
 static bool enabled, initialised, stopping, pinned, ready;
-static bool allocation_uncertain, paused;
+static bool allocation_uncertain, paused, in_owner_op;
 static void (*pause_fn)(bool);
 static bool (*drained_fn)(void);
 static int last_error;
@@ -391,37 +391,46 @@ unknown:
 
 static int disable_locked(void)
 {
-	int i, ret, error = 0;
+	bool prev_in_owner_op = in_owner_op;
+	int i, ret = 0, error = 0;
 
+	ASSERT_RTNL();
 	WRITE_ONCE(ready, false);
 	if (!owner_has_resources()) {
 		owner_unpin_if_empty();
 		return 0;
 	}
+	in_owner_op = true;
 	ret = rules_pause_and_drain();
 	if (ret)
-		return ret;
+		goto out;
 	for (i = 0; i < DSA_NSS_MAX_NODES; i++) {
 		ret = node_destroy(&nodes[i]);
 		if (ret && !error)
 			error = ret;
 	}
-	if (error)
-		return error;
+	if (error) {
+		ret = error;
+		goto out;
+	}
 	for (i = 0; i < DSA_NSS_MAX_CONDUITS; i++) {
 		if (!conduits[i].held)
 			continue;
 		ret = nss_data_plane_detach(conduits[i].dev);
 		if (ret)
-			return ret;
+			goto out;
 		dev_put(conduits[i].dev);
 		memset(&conduits[i], 0, sizeof(conduits[i]));
 	}
-	if (allocation_uncertain)
-		return -EUCLEAN;
+	if (allocation_uncertain) {
+		ret = -EUCLEAN;
+		goto out;
+	}
 	rules_resume();
 	owner_unpin_if_empty();
-	return 0;
+out:
+	in_owner_op = prev_in_owner_op;
+	return ret;
 }
 
 static bool topology_matches(struct dsa_nss_want *want, int count)
@@ -452,23 +461,29 @@ static bool topology_matches(struct dsa_nss_want *want, int count)
 static int enable_locked(void)
 {
 	struct dsa_nss_want want[DSA_NSS_MAX_NODES];
+	bool prev_in_owner_op = in_owner_op;
 	int count, i, ret;
 
+	ASSERT_RTNL();
 	if (allocation_uncertain)
 		return -EUCLEAN;
+	in_owner_op = true;
 	count = collect(want);
 	if (count <= 0) {
 		ret = disable_locked();
-		return ret ? ret : (count ? count : -EAGAIN);
+		ret = ret ? ret : (count ? count : -EAGAIN);
+		goto out;
 	}
-	if (topology_matches(want, count))
-		return rules_provider_hold();
+	if (topology_matches(want, count)) {
+		ret = rules_provider_hold();
+		goto out;
+	}
 	ret = disable_locked();
 	if (ret)
-		return ret;
+		goto out;
 	ret = rules_pause_and_drain();
 	if (ret)
-		return ret;
+		goto out;
 	for (i = 0; i < count; i++) {
 		ret = conduit_attach(want[i].conduit);
 		if (ret)
@@ -482,12 +497,15 @@ static int enable_locked(void)
 	WRITE_ONCE(ready, true);
 	rules_resume();
 	pr_info("qca-dsa-nss: physical conduits and %d VLAN nodes ready\n", count);
-	return 0;
+	ret = 0;
+	goto out;
 fail:
 	last_error = ret;
 	/* Preserve failed teardown ownership. A failed disable remains pinned. */
 	if (disable_locked())
 		pr_err("qca-dsa-nss: ownership unresolved; recovery requires reboot\n");
+out:
+	in_owner_op = prev_in_owner_op;
 	return ret;
 }
 
@@ -571,7 +589,7 @@ static int netdev_event(struct notifier_block *nb, unsigned long event, void *pt
 		if (conduits[i].held && conduits[i].dev == dev)
 			relevant = true;
 
-	if (!relevant || !initialised || stopping)
+	if (!relevant || !initialised || stopping || in_owner_op)
 		return NOTIFY_DONE;
 	switch (event) {
 	case NETDEV_PRECHANGEUPPER:
@@ -618,6 +636,7 @@ static int switchdev_event(struct notifier_block *nb, unsigned long event, void 
 	int ret;
 
 	if (event != SWITCHDEV_PORT_ATTR_SET || !initialised || stopping ||
+	    in_owner_op ||
 	    info->attr->id != SWITCHDEV_ATTR_ID_BRIDGE_VLAN_FILTERING)
 		return NOTIFY_DONE;
 	dev = switchdev_notifier_info_to_dev(&info->info);

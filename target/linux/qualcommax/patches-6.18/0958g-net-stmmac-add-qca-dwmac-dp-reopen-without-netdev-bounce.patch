@@ -1,0 +1,61 @@
+From: Antigravity <noreply@localhost>
+Subject: [PATCH] net: stmmac: add qca_dwmac_dp_reopen() without netdev bounce
+
+After qca_dwmac_dp_release(), qca-dwmac-nss previously bounced the conduit
+with dev_close() + dev_open() to rebuild host DMA rings. When called on a
+DSA conduit from a NETDEV_GOING_DOWN notifier (e.g. dsa_switch_shutdown()
+during sysupgrade/reboot, or closing a DSA user port), dev_close() on the
+conduit corrupts dev->close_list, re-enters NETDEV_GOING_DOWN, and triggers
+dsa_user_netdevice_event() to permanently take down all DSA user ports.
+
+Expose qca_dwmac_dp_reopen() using stmmac's own in-place DMA reinit idiom
+(__stmmac_release() + __stmmac_open() + stmmac_set_rx_mode(), identical to
+stmmac_change_mtu()), rebuilding host RX/TX rings and restoring IRQ/NAPI
+without firing NETDEV_GOING_DOWN/NETDEV_UP or touching dev->close_list.
+
+--- a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
++++ b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+@@ -6602,6 +6602,43 @@ static int stmmac_change_mtu(struct net_device *dev, int new_mtu)
+ 	return 0;
+ }
+ 
++int qca_dwmac_dp_reopen(struct net_device *dev)
++{
++	struct stmmac_priv *priv = qca_dwmac_dp_priv(dev);
++	struct stmmac_dma_conf *dma_conf;
++	int ret;
++
++	ASSERT_RTNL();
++	might_sleep();
++
++	if (!priv)
++		return -EINVAL;
++	if (priv->dp_owner)
++		return -EBUSY;
++	if (!netif_running(dev))
++		return 0;
++
++	dma_conf = stmmac_setup_dma_desc(priv, dev->mtu);
++	if (IS_ERR(dma_conf))
++		return PTR_ERR(dma_conf);
++
++	__stmmac_release(dev);
++
++	ret = __stmmac_open(dev, dma_conf);
++	if (ret) {
++		free_dma_desc_resources(priv, dma_conf);
++		kfree(dma_conf);
++		netdev_err(dev, "qca-dwmac: failed reopening host data plane (%d)\n",
++			   ret);
++		return ret;
++	}
++
++	kfree(dma_conf);
++	stmmac_set_rx_mode(dev);
++	return 0;
++}
++EXPORT_SYMBOL(qca_dwmac_dp_reopen);
++
+ static netdev_features_t stmmac_fix_features(struct net_device *dev,
+ 					     netdev_features_t features)
+ {

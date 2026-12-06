@@ -61,6 +61,7 @@ struct qca_dwmac_dp_owner {
 int qca_dwmac_dp_claim(struct net_device *dev,
 		       const struct qca_dwmac_dp_owner *owner, void *ctx);
 int qca_dwmac_dp_release(struct net_device *dev);
+int qca_dwmac_dp_reopen(struct net_device *dev);
 
 /*
  * Diagnostics for the firmware-owned data plane (dwmac1000 DMA block):

@@ -3,14 +3,32 @@
 START=19
 
 prepare_wired_tagging() {
-	local tagging found=0
+	local tagging conduit upper port found=0
 	# Before netifd opens any conduit, both CPU links of a QCA DSA tree
 	# must agree on the VLAN tagger. No DSA user-port names are rewritten.
 	modprobe qca8k || return 1
 	for tagging in /sys/class/net/*/dsa/tagging; do
 		[ -w "$tagging" ] || continue
 		case "$(cat "$tagging")" in
-			qca) printf '%s' qca-8021q > "$tagging" || return 1 ;;
+			qca)
+				if ! printf '%s' qca-8021q > "$tagging" 2>/dev/null; then
+					# preinit failsafe can leave a LAN port and its DSA conduit
+					# IFF_UP before S20network runs, making dsa_tree_change_tag_proto()
+					# return -EBUSY. Quiesce them before retrying; S20network brings
+					# the configured topology right back up on qca-8021q.
+					for conduit in /sys/class/net/*/dsa/tagging; do
+						[ -e "$conduit" ] || continue
+						conduit="${conduit%/dsa/tagging}"
+						for upper in "$conduit"/upper_*; do
+							[ -e "$upper" ] || continue
+							port="${upper##*/upper_}"
+							ip link set dev "$port" down 2>/dev/null || :
+						done
+						ip link set dev "${conduit##*/}" down 2>/dev/null || :
+					done
+					printf '%s' qca-8021q > "$tagging" || return 1
+				fi
+				;;
 			qca-8021q) ;;
 			*) continue ;;
 		esac

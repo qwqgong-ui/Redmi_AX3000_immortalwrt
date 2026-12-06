@@ -1676,6 +1676,91 @@ def test_ci_workflow_gates():
     print("PASS .github/workflows/ci.yml: 39 blocking + 48 continue-on-error diagnostic tests (87 unique, zero omitted, bash -n OK)")
 
 
+def test_sysupgrade_deadlock_and_dsa_tagging_fixes():
+    # 1. stmmac 0958g + qca_dwmac.h: in-place qca_dwmac_dp_reopen() without dev_close/dev_open bounce.
+    hdr = (ROOT / "target/linux/qualcommax/files/include/linux/soc/qcom/qca_dwmac.h").read_text()
+    assert "int qca_dwmac_dp_reopen(struct net_device *dev);" in hdr
+
+    p958g = ROOT / "target/linux/qualcommax/patches-6.18/0958g-net-stmmac-add-qca-dwmac-dp-reopen-without-netdev-bounce.patch"
+    p958g_txt = p958g.read_text()
+    assert "EXPORT_SYMBOL(qca_dwmac_dp_reopen);" in p958g_txt
+    assert "__stmmac_release(dev);" in p958g_txt
+    assert "__stmmac_open(dev, dma_conf);" in p958g_txt
+    assert "stmmac_set_rx_mode(dev);" in p958g_txt
+    with tempfile.TemporaryDirectory(prefix="stmmac-0958g-test-") as tmp:
+        tree = Path(tmp)
+        st = tree / "drivers/net/ethernet/stmicro/stmmac"
+        st.mkdir(parents=True)
+        (st / "stmmac_main.c").write_text(
+            "\n" * 6601
+            + "\treturn 0;\n"
+            + "}\n"
+            + "\n"
+            + "static netdev_features_t stmmac_fix_features(struct net_device *dev,\n"
+            + "\t\t\t\t\t     netdev_features_t features)\n"
+            + "{\n"
+        )
+        res = subprocess.run(["patch", "-p1", "--fuzz=0", "-i", str(p958g)], cwd=tree, text=True, capture_output=True)
+        assert res.returncode == 0, (res.stdout, res.stderr)
+
+    # 2. qca-dwmac-nss: uses qca_dwmac_dp_reopen(), never dev_close/dev_open, tracks closing at priority 200.
+    dwmac_nss = (ROOT / "package/kernel/qca-dwmac-nss/src/qca_dwmac_nss.c").read_text()
+    dwmac_code = re.sub(r"/\*.*?\*/|//[^\n]*", "", dwmac_nss, flags=re.S)
+    assert "err = qca_dwmac_dp_reopen(netdev);" in dwmac_code
+    assert "dev_close(" not in dwmac_code and "dev_open(" not in dwmac_code
+    assert "dwmac_nss_closing_nb" in dwmac_nss and ".priority = 200," in dwmac_nss
+    assert "bool running = system_state == SYSTEM_RUNNING;" in dwmac_nss
+    assert "dwmac_nss_port_unwind(port, DWMAC_NSS_PORT_ARMED, running,\n\t\t\t\t      running && !port->closing);" in dwmac_nss
+
+    # 3. qca-dsa-nss: in_owner_op re-entrancy guard prevents owner_lock self-deadlock.
+    dsa_nss = (ROOT / "package/kernel/qca-dsa-nss/src/qca_dsa_nss.c").read_text()
+    assert "in_owner_op" in dsa_nss
+    assert dsa_nss.count("bool prev_in_owner_op = in_owner_op;") == 2
+    assert dsa_nss.count("in_owner_op = prev_in_owner_op;") == 2
+    assert "if (!relevant || !initialised || stopping || in_owner_op)" in dsa_nss
+    assert "in_owner_op ||\n\t    info->attr->id != SWITCHDEV_ATTR_ID_BRIDGE_VLAN_FILTERING" in dsa_nss
+
+    # 4. nss-wifi.init prepare_wired_tagging(): quiesces preinit-opened DSA ports & conduits on -EBUSY.
+    nss_init = ROOT / "package/network/services/nss-wifi/files/nss-wifi.init"
+    subprocess.run(["sh", "-n", str(nss_init)], check=True)
+    raw_nss = nss_init.read_text()
+    with tempfile.TemporaryDirectory(prefix="nss-tagging-ebusy-") as tmp:
+        base = Path(tmp)
+        for conduit, uppers in (("eth0", ("wan",)), ("eth1", ("lan1", "lan2", "lan3"))):
+            cdir = base / "sys/class/net" / conduit
+            (cdir / "dsa").mkdir(parents=True)
+            (cdir / "dsa/tagging").write_text("qca\n")
+            for u in uppers:
+                (cdir / f"upper_{u}").mkdir()
+        ip_log = base / "ip.log"
+        busy_flag = base / "busy"
+        busy_flag.write_text("1")
+        script = raw_nss.replace(". /lib/functions.sh", ":").replace("/sys/", str(base / "sys") + "/")
+        harness = f'''
+modprobe() {{ :; }}
+ip() {{
+    echo "$*" >> "{ip_log}"
+    if [ "$*" = "link set dev eth1 down" ]; then
+        rm -f "{busy_flag}"
+    fi
+}}
+printf() {{
+    if [ "$2" = "qca-8021q" ] && [ -f "{busy_flag}" ]; then
+        return 1
+    fi
+    command printf "$@"
+}}
+'''
+        res = subprocess.run(["sh"], input=harness + script + "\nprepare_wired_tagging\n", text=True, capture_output=True)
+        assert res.returncode == 0 and res.stderr == "", (res.returncode, res.stdout, res.stderr)
+        assert (base / "sys/class/net/eth0/dsa/tagging").read_text().strip() == "qca-8021q"
+        assert (base / "sys/class/net/eth1/dsa/tagging").read_text().strip() == "qca-8021q"
+        down_cmds = set(ip_log.read_text().splitlines())
+        for iface in ("eth0", "eth1", "wan", "lan1", "lan2", "lan3"):
+            assert f"link set dev {iface} down" in down_cmds, (iface, down_cmds)
+    print("PASS sysupgrade deadlock & DSA tagging: 0958g qca_dwmac_dp_reopen, dwmac-nss closing_nb, dsa-nss in_owner_op, nss-wifi -EBUSY quiesce-retry")
+
+
 if __name__ == "__main__":
     test_ecm_256m_profile_makefile()
     test_profile_and_kconfig_merge()
@@ -1693,3 +1778,4 @@ if __name__ == "__main__":
     test_idle_watchdogs_on_demand()
     test_ath11k_mac80211_hostapd_fixes()
     test_ci_workflow_gates()
+    test_sysupgrade_deadlock_and_dsa_tagging_fixes()

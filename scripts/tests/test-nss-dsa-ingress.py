@@ -31,7 +31,7 @@ struct sk_buff { struct net_device *dev;unsigned len,pkt_type,protocol;bool offl
 struct napi_struct { int dummy; };
 struct { struct net_device *dev;bool handler;int phys_if,ifnum;u16 vid;enum dsa_nss_phase phase; } nodes[DSA_NSS_MAX_NODES];
 static int table_lock,owner_lock,rcu_depth,delivered,gro_delivered,dropped,disable_result,disable_calls,requeues;
-static bool initialised=true,stopping,ready=true;
+static bool initialised=true,stopping,ready=true,in_owner_op;
 static void (*pause_fn)(bool);
 static int last_error,reconcile_work;
 static struct net_device *bound,*received;
@@ -114,6 +114,9 @@ int main(void) {
  struct switchdev_attr attr={.id=SWITCHDEV_ATTR_ID_BRIDGE_VLAN_FILTERING};
  struct switchdev_notifier_port_attr_info info={.info.dev=&a,.attr=&attr};
  assert(!switchdev_event(NULL,SWITCHDEV_PORT_ATTR_SET,&info)&&disable_calls==1&&requeues==1&&!info.handled);
+ in_owner_op=true;
+ assert(switchdev_event(NULL,SWITCHDEV_PORT_ATTR_SET,&info)==NOTIFY_DONE&&disable_calls==1&&requeues==1);
+ in_owner_op=false;
  disable_result=-EBUSY;
  assert(switchdev_event(NULL,SWITCHDEV_PORT_ATTR_SET,&info)==-EBUSY&&info.handled&&last_error==-EBUSY);
  assert(!owner_lock&&!table_lock&&!rcu_depth);
