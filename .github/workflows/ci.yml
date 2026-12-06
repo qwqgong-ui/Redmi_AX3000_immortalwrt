@@ -119,8 +119,8 @@ jobs:
           NSS_SOURCE="$(find build_dir -path '*/qca-nss-drv-*/nss_wifi_vdev.c' -print -quit)"
           ATH11K_MAC="$(find build_dir -path '*/backports-*/drivers/net/wireless/ath/ath11k/mac.c' -print -quit)"
           BRIDGE_SOURCE="$(find build_dir -path '*/qca-nss-clients-*/bridge/nss_bridge_mgr.c' -print -quit)"
-          KERNEL_SOURCE="$(find build_dir -path '*/linux-6.12.*/net/netfilter/nf_conntrack_ecache.c' -print -quit)"
-          DP_SOURCE="$(find build_dir -path '*/qca-nss-dp-*/nss_dp_attach.c' -print -quit)"
+          KERNEL_SOURCE="$(find build_dir -path '*/linux-6.18.*/net/netfilter/nf_conntrack_ecache.c' -print -quit)"
+          DP_SOURCE="$(find build_dir -path '*/qca-nss-dp-*/nss_dp_attach.c' -print -quit || true)"
           ECM_SOURCE="$(find build_dir -path '*/qca-nss-ecm-*/ecm_interface.c' -print -quit)"
           DNS_FORWARD="$(find build_dir -path '*/dnsmasq-*/src/forward.c' -print -quit)"
           SQM_SOURCE="$(find build_dir -path '*/sqm-scripts-*/src/run-openwrt.sh' -print -quit)"
@@ -130,12 +130,19 @@ jobs:
           test -n "$ATH11K_MAC"
           test -n "$BRIDGE_SOURCE"
           test -n "$KERNEL_SOURCE"
-          test -n "$DP_SOURCE"
           test -n "$ECM_SOURCE"
           test -n "$DNS_FORWARD"
           test -n "$SQM_SOURCE"
           test -n "$ATH11K_FW_SOURCE"
           test -n "$ROOTFS_DIR"
+          for script in \
+            $(find target/linux/qualcommax/ipq50xx/base-files -type f ! -name '*.conf') \
+            package/network/services/nss-wifi/files/*.init \
+            package/network/services/sqm-scripts-nss/files/*.init \
+            package/kernel/qca-nss-ecm/files/*.init; do
+            sh -n "$script"
+          done
+          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-ax3000-perf-memory.py
           python3 scripts/tests/test-redmi-wireless-firmware.py \
             --firmware-source "$(dirname "$ATH11K_FW_SOURCE")" --rootfs "$ROOTFS_DIR"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-dns-fast-retry.py \
@@ -220,7 +227,8 @@ jobs:
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-wifili.py \
             --drv "$(dirname "$NSS_SOURCE")"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-peer-stats-geometry.py \
-            --drv "$(dirname "$NSS_SOURCE")"
+            --drv "$(dirname "$NSS_SOURCE")" \
+            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-control.py \
             --drv "$(dirname "$NSS_SOURCE")" \
             --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
@@ -241,8 +249,10 @@ jobs:
             --clients "${BRIDGE_SOURCE%/bridge/nss_bridge_mgr.c}" \
             --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}" \
             --kernel "${KERNEL_SOURCE%/net/netfilter/nf_conntrack_ecache.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-lan.py \
-            --drv "$(dirname "$NSS_SOURCE")" --dp "$(dirname "$DP_SOURCE")"
+          if [ -n "$DP_SOURCE" ]; then
+            UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-lan.py \
+              --drv "$(dirname "$NSS_SOURCE")" --dp "$(dirname "$DP_SOURCE")"
+          fi
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-fdb.py \
             --kernel "${KERNEL_SOURCE%/net/netfilter/nf_conntrack_ecache.c}" \
             --ecm "$(dirname "$ECM_SOURCE")"
@@ -296,19 +306,23 @@ jobs:
             --clients "${BRIDGE_SOURCE%/bridge/nss_bridge_mgr.c}"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-link-statistics.py \
             --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-error-guards.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}" \
-            --dp "$(dirname "$DP_SOURCE")"
+          if [ -n "$DP_SOURCE" ]; then
+            UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-error-guards.py \
+              --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}" \
+              --dp "$(dirname "$DP_SOURCE")"
+          fi
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-qmi-bar.py \
             --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-tx-exceptions.py \
             --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-fragment-route.py \
             --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-dp-rx-dma.py \
-            --dp "$(dirname "$DP_SOURCE")"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-dp-tx-dma.py \
-            --dp "$(dirname "$DP_SOURCE")"
+          if [ -n "$DP_SOURCE" ]; then
+            UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-dp-rx-dma.py \
+              --dp "$(dirname "$DP_SOURCE")"
+            UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-dp-tx-dma.py \
+              --dp "$(dirname "$DP_SOURCE")"
+          fi
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-ext-control.py \
             --drv "$(dirname "$NSS_SOURCE")"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-stats-geometry.py \

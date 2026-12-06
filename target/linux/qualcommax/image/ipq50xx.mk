@@ -244,9 +244,12 @@ define Device/redmi_ax3000
 	BLOCKSIZE := 128k
 	PAGESIZE := 2048
 	NAND_SIZE := 128m
-	# Omit the unused USB, loop-device, and disk automount stacks from the 256 MiB image.
+	# Omit unused USB/loop/automount/urngd/cpufreq stacks and unify TLS on mbedTLS for 256 MiB RAM.
 	DEVICE_PACKAGES := ath11k-firmware-ipq5018-qcn6122 \
 		ipq-wifi-redmi_ax3000 zram-swap \
+		wpad-basic-mbedtls libustream-mbedtls \
+		-wpad-openssl -libustream-openssl \
+		-urngd -cpufreq \
 		-automount -losetup -kmod-usb3 -kmod-usb-dwc3 -kmod-usb-dwc3-qcom
 ifneq ($(CONFIG_TARGET_ROOTFS_INITRAMFS),)
 	ARTIFACTS := initramfs-factory.ubi

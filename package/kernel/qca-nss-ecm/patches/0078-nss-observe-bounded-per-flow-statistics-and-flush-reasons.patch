@@ -6,28 +6,43 @@ reasons without recording packet data or changing forwarding. The root-only
 port filter covers all four identifiers. A bounded ring reports overwritten
 events; reading drains it. Capture unmatched final syncs before the existing
 no-CI return. Counts are firmware sync increments, not connection totals.
+Allocate the 512-entry diagnostic ring lazily on enable to save ~72 KiB of
+permanent BSS RAM when flow_sync_diag is disabled (default).
 
 --- a/frontends/nss/ecm_nss_ipv4.c
 +++ b/frontends/nss/ecm_nss_ipv4.c
-@@ -90,6 +90,8 @@
- #include "ecm_front_end_common.h"
+@@ -91,6 +91,8 @@
  #include "ecm_front_end_ipv4.h"
  #include "ecm_ipv4.h"
-+
+ 
 +#include "ecm_nss_ipv4_diag.inc"
++
  
  #define ECM_NSS_IPV4_STATS_SYNC_PERIOD msecs_to_jiffies(1000)
  #define ECM_NSS_IPV4_STATS_SYNC_UDELAY 4000	/* Delay for 4 ms */
-@@ -289,4 +291,5 @@
+@@ -300,6 +302,8 @@
+ #else
+ 	ci = ecm_db_connection_find_and_ref_hash_first(flow_ip, return_ip_xlate, sync->protocol, flow_ident, return_ident_xlate);
  #endif
-+	ecm_nss_flow_sync_diag_record(sync, request, notification, ci);
++	if (unlikely(READ_ONCE(ecm_nss_flow_sync_diag)))
++		ecm_nss_flow_sync_diag_record(sync, request, notification, ci);
  	if (!ci) {
  		DEBUG_TRACE("%px: NSS Sync: no connection\n", sync);
  		return;
+@@ -1239,6 +1243,7 @@
+ 	 * Clean up the stats sync queue/work
+ 	 */
+ 	ecm_nss_ipv4_sync_queue_exit();
++	ecm_nss_flow_sync_diag_exit();
+ }
+ 
+ /* A destroy NACK is not evidence that the firmware rule is gone. */
 --- /dev/null
 +++ b/frontends/nss/ecm_nss_ipv4_diag.inc
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,155 @@
 +/* Default-off bounded sync metadata; no skb or application bytes. */
++#include <linux/mm.h>
++#include <linux/slab.h>
 +#define ECM_NSS_SYNC_DIAG_SIZE 512
 +struct ecm_nss_sync_diag_event {
 +	u64 ns, request;
@@ -38,13 +53,75 @@ no-CI return. Counts are firmware sync increments, not connection totals.
 +static bool ecm_nss_flow_sync_diag;
 +static unsigned int ecm_nss_flow_sync_diag_port_low = 47000;
 +static unsigned int ecm_nss_flow_sync_diag_port_high = 47127;
-+module_param_named(flow_sync_diag, ecm_nss_flow_sync_diag, bool, 0600);
++static DEFINE_SPINLOCK(ecm_nss_flow_sync_diag_lock);
++static struct ecm_nss_sync_diag_event *ecm_nss_flow_sync_diag_ring;
++static u64 ecm_nss_flow_sync_diag_write, ecm_nss_flow_sync_diag_read, ecm_nss_flow_sync_diag_lost;
++
++static int ecm_nss_flow_sync_diag_set(const char *val, const struct kernel_param *kp)
++{
++	bool enable;
++	struct ecm_nss_sync_diag_event *ring = NULL, *old = NULL;
++	unsigned long irqflags;
++	int ret;
++
++	ret = kstrtobool(val, &enable);
++	if (ret)
++		return ret;
++
++	if (enable) {
++		ring = kvcalloc(ECM_NSS_SYNC_DIAG_SIZE, sizeof(*ring), GFP_KERNEL);
++		if (!ring)
++			return -ENOMEM;
++	}
++
++	spin_lock_irqsave(&ecm_nss_flow_sync_diag_lock, irqflags);
++	if (enable) {
++		if (!ecm_nss_flow_sync_diag_ring) {
++			ecm_nss_flow_sync_diag_ring = ring;
++			ring = NULL;
++		}
++		WRITE_ONCE(ecm_nss_flow_sync_diag, true);
++	} else {
++		WRITE_ONCE(ecm_nss_flow_sync_diag, false);
++		old = ecm_nss_flow_sync_diag_ring;
++		ecm_nss_flow_sync_diag_ring = NULL;
++		ecm_nss_flow_sync_diag_write = 0;
++		ecm_nss_flow_sync_diag_read = 0;
++		ecm_nss_flow_sync_diag_lost = 0;
++	}
++	spin_unlock_irqrestore(&ecm_nss_flow_sync_diag_lock, irqflags);
++
++	kvfree(ring);
++	kvfree(old);
++	return 0;
++}
++
++static int ecm_nss_flow_sync_diag_get(char *buffer, const struct kernel_param *kp)
++{
++	return sysfs_emit(buffer, "%c\n", READ_ONCE(ecm_nss_flow_sync_diag) ? 'Y' : 'N');
++}
++
++static const struct kernel_param_ops ecm_nss_flow_sync_diag_ops = {
++	.set = ecm_nss_flow_sync_diag_set,
++	.get = ecm_nss_flow_sync_diag_get,
++};
++module_param_cb(flow_sync_diag, &ecm_nss_flow_sync_diag_ops, NULL, 0600);
 +module_param_named(flow_sync_diag_port_low, ecm_nss_flow_sync_diag_port_low, uint, 0600);
 +module_param_named(flow_sync_diag_port_high, ecm_nss_flow_sync_diag_port_high, uint, 0600);
 +MODULE_PARM_DESC(flow_sync_diag, "Observe bounded IPv4 TCP firmware sync increments; no packet payload");
-+static DEFINE_SPINLOCK(ecm_nss_flow_sync_diag_lock);
-+static struct ecm_nss_sync_diag_event ecm_nss_flow_sync_diag_ring[ECM_NSS_SYNC_DIAG_SIZE];
-+static u64 ecm_nss_flow_sync_diag_write, ecm_nss_flow_sync_diag_read, ecm_nss_flow_sync_diag_lost;
++
++static void ecm_nss_flow_sync_diag_exit(void)
++{
++	struct ecm_nss_sync_diag_event *old;
++	unsigned long irqflags;
++
++	spin_lock_irqsave(&ecm_nss_flow_sync_diag_lock, irqflags);
++	WRITE_ONCE(ecm_nss_flow_sync_diag, false);
++	old = ecm_nss_flow_sync_diag_ring;
++	ecm_nss_flow_sync_diag_ring = NULL;
++	spin_unlock_irqrestore(&ecm_nss_flow_sync_diag_lock, irqflags);
++	kvfree(old);
++}
 +
 +static bool ecm_nss_flow_sync_diag_port(u32 port)
 +{
@@ -74,11 +151,13 @@ no-CI return. Counts are firmware sync increments, not connection totals.
 +		event.serial = ecm_db_connection_serial_get(ci);
 +	event.sync = *sync;
 +	spin_lock_irqsave(&ecm_nss_flow_sync_diag_lock, irqflags);
-+	if (ecm_nss_flow_sync_diag_write - ecm_nss_flow_sync_diag_read == ECM_NSS_SYNC_DIAG_SIZE) {
-+		ecm_nss_flow_sync_diag_read++;
-+		ecm_nss_flow_sync_diag_lost++;
++	if (ecm_nss_flow_sync_diag_ring) {
++		if (ecm_nss_flow_sync_diag_write - ecm_nss_flow_sync_diag_read == ECM_NSS_SYNC_DIAG_SIZE) {
++			ecm_nss_flow_sync_diag_read++;
++			ecm_nss_flow_sync_diag_lost++;
++		}
++		ecm_nss_flow_sync_diag_ring[ecm_nss_flow_sync_diag_write++ % ECM_NSS_SYNC_DIAG_SIZE] = event;
 +	}
-+	ecm_nss_flow_sync_diag_ring[ecm_nss_flow_sync_diag_write++ % ECM_NSS_SYNC_DIAG_SIZE] = event;
 +	spin_unlock_irqrestore(&ecm_nss_flow_sync_diag_lock, irqflags);
 +}
 +
@@ -91,7 +170,8 @@ no-CI return. Counts are firmware sync increments, not connection totals.
 +		"enabled=%u write=%llu read=%llu lost=%llu counters=sync-increments coverage=IPv4-TCP-UDP; read drains metadata\n",
 +		READ_ONCE(ecm_nss_flow_sync_diag), ecm_nss_flow_sync_diag_write,
 +		ecm_nss_flow_sync_diag_read, ecm_nss_flow_sync_diag_lost);
-+	while (ecm_nss_flow_sync_diag_read != ecm_nss_flow_sync_diag_write && PAGE_SIZE - length > 640) {
++	while (ecm_nss_flow_sync_diag_ring &&
++	       ecm_nss_flow_sync_diag_read != ecm_nss_flow_sync_diag_write && PAGE_SIZE - length > 640) {
 +		struct ecm_nss_sync_diag_event *event = &ecm_nss_flow_sync_diag_ring[ecm_nss_flow_sync_diag_read++ % ECM_NSS_SYNC_DIAG_SIZE];
 +		struct nss_ipv4_conn_sync *sync = &event->sync;
 +		length += scnprintf(buffer + length, PAGE_SIZE - length,

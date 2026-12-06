@@ -3,7 +3,23 @@ START=51
 STOP=49
 USE_PROCD=1
 
+has_enabled_sqm_queue() {
+	local found=0
+	_check_sqm() {
+		local enabled
+		config_get_bool enabled "$1" enabled 0
+		[ "$enabled" = 1 ] && found=1
+	}
+	. /lib/functions.sh
+	config_load sqm
+	config_foreach _check_sqm queue
+	[ "$found" = 1 ]
+}
+
 start_service() {
+	# Avoid keeping a resident ucode watcher (~3 MiB RSS) when no SQM queue
+	# is enabled; enabling a queue triggers reload and starts it immediately.
+	has_enabled_sqm_queue || return 0
 	procd_open_instance
 	procd_set_param command /usr/lib/sqm/nss-sqm-watch
 	procd_set_param respawn 3600 5 5
@@ -18,5 +34,9 @@ service_triggers() {
 }
 
 reload_service() {
-	procd_send_signal nss-sqm '*' HUP
+	if has_enabled_sqm_queue; then
+		restart
+	else
+		stop
+	fi
 }

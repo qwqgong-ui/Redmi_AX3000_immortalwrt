@@ -1,0 +1,81 @@
+#!/bin/sh
+
+[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || exit 0
+[ -f /etc/config/wireless ] || exit 0
+
+. /lib/functions.sh
+
+get_mac_suffix() {
+	local addr="" dev
+
+	for dev in eth1 br-lan eth0; do
+		if [ -r "/sys/class/net/$dev/address" ]; then
+			read -r addr < "/sys/class/net/$dev/address" 2>/dev/null
+			[ -n "$addr" ] && break
+		fi
+	done
+
+	addr="$(printf '%s' "$addr" | tr -d ':' | tr 'a-f' 'A-F')"
+	if [ "${#addr}" -ge 4 ]; then
+		printf '%s' "${addr#${addr%????}}"
+	else
+		printf 'AX3000'
+	fi
+}
+
+mac_suffix="$(get_mac_suffix)"
+changed=0
+
+tune_wifi_device() {
+	local section="$1" country band htmode bss_color
+
+	config_get country "$section" country
+	[ -z "$country" ] || return 0
+
+	uci -q set "wireless.$section.country=CN"
+	config_get band "$section" band
+	config_get htmode "$section" htmode
+	if [ "$band" = "5g" ]; then
+		case "$htmode" in
+			""|HE80|VHT80)
+				uci -q set "wireless.$section.htmode=HE160"
+				;;
+		esac
+	fi
+	config_get bss_color "$section" he_bss_color_enabled
+	[ -n "$bss_color" ] || uci -q set "wireless.$section.he_bss_color_enabled=1"
+	changed=1
+}
+
+tune_wifi_iface() {
+	local section="$1" mode ssid device band suffix
+
+	config_get mode "$section" mode
+	[ "$mode" = "ap" ] || return 0
+
+	config_get ssid "$section" ssid
+	case "$ssid" in
+		""|ImmortalWrt|OpenWrt) ;;
+		*) return 0 ;;
+	esac
+
+	config_get device "$section" device
+	config_get band "$device" band
+	if [ "$band" = "5g" ]; then
+		suffix="_5G"
+	else
+		suffix=""
+	fi
+
+	uci -q set "wireless.$section.ssid=Redmi-AX3000_${mac_suffix}${suffix}"
+	uci -q set "wireless.$section.ieee80211k=1"
+	uci -q set "wireless.$section.bss_transition=1"
+	changed=1
+}
+
+config_load wireless
+config_foreach tune_wifi_device wifi-device
+config_foreach tune_wifi_iface wifi-iface
+[ "$changed" = "0" ] || uci -q commit wireless
+
+exit 0

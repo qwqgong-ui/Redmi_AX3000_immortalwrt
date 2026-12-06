@@ -869,15 +869,6 @@ index e9bcc9d..ff8b8bd 100644
  						    sta->addr, ret);
 @@ -10668,7 +10668,7 @@ static int ath11k_mac_op_sta_state(struct ieee80211_hw *hw,
  		   new_state == IEEE80211_STA_ASSOC) {
- 
- 		spin_lock_bh(&ar->ab->base_lock);
--		peer = ath11k_peer_find(ar->ab, arvif->vdev_id, sta->addr);
-+		peer = ath11k_peer_find(ar, arvif->vdev_id, sta->addr);
- 		if (peer)
- 			peer->is_authorized = false;
- 		spin_unlock_bh(&ar->ab->base_lock);
-@@ -10676,7 +10676,7 @@ static int ath11k_mac_op_sta_state(struct ieee80211_hw *hw,
- 		   new_state == IEEE80211_STA_ASSOC) {
  		spin_lock_bh(&ar->ab->base_lock);
  
 -		peer = ath11k_peer_find(ar->ab, arvif->vdev_id, sta->addr);

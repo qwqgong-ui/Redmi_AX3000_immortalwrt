@@ -28,6 +28,7 @@ def test_boot():
         ("bridge-failure", 1, True, False, "qca-nss-bridge-mgr", 1),
         ("ahb-failure", 1, True, False, "ath11k_ahb", 1),
         ("pci-failure", 1, True, False, "ath11k_pci", 1),
+        ("no-pci-module", 1, True, False, "", 0),
         ("rx-config-failure", 1, True, False, "", 0),
         ("rx-irq-write-failure", 1, True, False, "", 0),
         ("single-cpu", 1, True, False, "", 0),
@@ -61,7 +62,12 @@ def test_boot():
             if loaded:
                 (modules / "qca_nss_drv/parameters").mkdir(parents=True)
                 (modules / "qca_nss_drv/parameters/core0_ready").write_text("1\n")
+            mod_dir = base / "lib/modules/6.18.60"
+            mod_dir.mkdir(parents=True)
+            if name != "no-pci-module":
+                (mod_dir / "ath11k_pci.ko").write_text("")
             script = INIT.read_text().replace(". /lib/functions.sh", ":")
+            script = script.replace("/lib/modules/$(uname -r)", str(mod_dir))
             script = script.replace("/proc/", "@PROC@")
             script = script.replace("/sys/", str(base / "sys") + "/")
             script = script.replace("@PROC@", str(proc) + "/")
@@ -111,6 +117,9 @@ insmod() {
                 assert not any(c.startswith("insmod ath11k ") for c in calls), name
             if name == "ahb-failure":
                 assert "modprobe ath11k_pci" in calls, name
+            if name == "no-pci-module":
+                assert "modprobe ath11k_pci" not in calls, name
+                assert "modprobe ath11k_ahb" in calls, name
             if name == "bridge-failure":
                 assert "insmod ath11k nss_offload=1 frame_mode=2" in calls, name
                 assert "modprobe ath11k_ahb" in calls, name

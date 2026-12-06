@@ -151,10 +151,11 @@ start() {
 		insmod ath11k nss_offload=0 frame_mode=2 || return 1
 		logger -t nss-wifi 'Loading ath11k on the host path (NSS disabled or firmware not ready)'
 	fi
-	# Try both buses and report either failure instead of letting a successful
-	# PCI load hide an AHB failure (or skipping PCI after an AHB failure).
+	# Load AHB radio driver, and only load PCI driver if present on this board.
 	modprobe ath11k_ahb || failed=1
-	modprobe ath11k_pci || failed=1
+	if [ -f "/lib/modules/$(uname -r)/ath11k_pci.ko" ]; then
+		modprobe ath11k_pci || failed=1
+	fi
 	return "$failed"
 }
 

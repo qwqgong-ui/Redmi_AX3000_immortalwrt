@@ -345,7 +345,7 @@ static int node_create(struct dsa_nss_node *n, struct dsa_nss_want *w)
 	if (ret)
 		return ret;
 	spin_lock_bh(&table_lock);
-	n->phase = DSA_NSS_READY;
+	smp_store_release(&n->phase, DSA_NSS_READY);
 	spin_unlock_bh(&table_lock);
 	return 0;
 }
@@ -357,7 +357,7 @@ static int node_destroy(struct dsa_nss_node *n)
 	if (n->ifnum < 0)
 		return 0;
 	spin_lock_bh(&table_lock);
-	n->phase = DSA_NSS_REVOKING;
+	WRITE_ONCE(n->phase, DSA_NSS_REVOKING);
 	spin_unlock_bh(&table_lock);
 	if (n->published) {
 		ret = nss_bridge_mgr_offload_port_revoke(n->dev, n->ifnum);
@@ -496,14 +496,15 @@ int qca_dsa_nss_if_num(struct net_device *conduit, u16 vid)
 	    !nss_data_plane_is_ready(conduit))
 		return -1;
 	phys_if = nss_cmn_get_interface_number_by_dev(conduit);
-	spin_lock_bh(&table_lock);
+	rcu_read_lock();
 	for (i = 0; i < DSA_NSS_MAX_NODES; i++)
-		if (nodes[i].phase == DSA_NSS_READY && nodes[i].vid == vid &&
-		    nodes[i].phys_if == phys_if) {
-			result = nodes[i].ifnum;
+		if (smp_load_acquire(&nodes[i].phase) == DSA_NSS_READY &&
+		    READ_ONCE(nodes[i].vid) == vid &&
+		    READ_ONCE(nodes[i].phys_if) == phys_if) {
+			result = READ_ONCE(nodes[i].ifnum);
 			break;
 		}
-	spin_unlock_bh(&table_lock);
+	rcu_read_unlock();
 	return result;
 }
 EXPORT_SYMBOL_GPL(qca_dsa_nss_if_num);

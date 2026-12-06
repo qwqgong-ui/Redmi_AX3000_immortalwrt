@@ -56,7 +56,7 @@ index f71dc02..7d59ed7 100644
 +	spin_unlock_bh(&ar->ab->base_lock);
 +
 +	len += scnprintf(buf + len, size - len, "tx_packets %u\n", stats.tx_packets);
-+	len += scnprintf(buf + len, size - len, "tx_bytes %u\n", stats.tx_bytes);
++	len += scnprintf(buf + len, size - len, "tx_bytes %llu\n", stats.tx_bytes);
 +	len += scnprintf(buf + len, size - len, "tx_retries %u\n", stats.tx_retries);
 +	len += scnprintf(buf + len, size - len, "tx_failed %u\n", stats.tx_failed);
 +	len += scnprintf(buf + len, size - len, "tx_amsdu %u\n", stats.tx_amsdu);
@@ -73,7 +73,7 @@ index f71dc02..7d59ed7 100644
 +			 stats.tx_mpdu_total_retries);
 +#endif
 +	len += scnprintf(buf + len, size - len, "rx_packets %u\n", stats.rx_packets);
-+	len += scnprintf(buf + len, size - len, "rx_bytes %u\n", stats.rx_bytes);
++	len += scnprintf(buf + len, size - len, "rx_bytes %llu\n", stats.rx_bytes);
 +	len += scnprintf(buf + len, size - len, "rx_dropped %u\n", stats.rx_dropped);
 +	len += scnprintf(buf + len, size - len, "rx_amsdu %u\n", stats.rx_amsdu);
 +	len += scnprintf(buf + len, size - len, "rx_non_amsdu %u\n", stats.rx_non_amsdu);

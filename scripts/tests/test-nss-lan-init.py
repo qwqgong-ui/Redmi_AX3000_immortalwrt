@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the actual LAN startup script against synchronous owner replies."""
+"""Check the actual LAN/WAN startup script against synchronous owner replies and dual-conduit arming."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -10,6 +10,7 @@ CASES = {
     'disabled': (0, 0, 0), 'wired-off': (0, 0, 0),
     'core-not-ready': (0, 0, 0), 'host-wifi': (0, 0, 0),
     'module-failure': (1, 0, 0), 'success': (0, 1, 0),
+    'success-dual-conduit': (0, 1, 0), 'success-single-conduit': (0, 1, 0),
     'link-settles': (0, 3, 2), 'uncertain': (1, 1, 0),
     'retained': (1, 1, 0), 'provider-held': (1, 1, 0),
     'no-status': (1, 1, 0), 'never-ready': (1, 5, 4),
@@ -24,10 +25,18 @@ for case, expected in CASES.items():
         for mod, param, value in [('qca_nss_drv', 'core0_ready', '0' if case == 'core-not-ready' else '1'),
                                   ('ath11k', 'nss_offload', '0' if case == 'host-wifi' else '1'),
                                   ('qca_dsa_nss', 'enabled', 'Y' if case.startswith('active-') else 'N'),
-                                  ('qca_dsa_nss', 'ready', 'Y' if case == 'active-ready' else 'N')]:
+                                  ('qca_dsa_nss', 'ready', 'Y' if case == 'active-ready' else 'N'),
+                                  ('qca_dwmac_nss', 'fw_csum', '0')]:
             path = sys / 'module' / mod / 'parameters' / param
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(value)
+        dwmac_dbg = sys / 'kernel/debug/qca-dwmac-nss'
+        dwmac_dbg.mkdir(parents=True)
+        (dwmac_dbg / 'fw_mask').write_text('0x0\n')
+        (dwmac_dbg / 'ifmap').write_text('')
+        (sys / 'class/net/eth1').mkdir(parents=True)
+        if case != 'success-single-conduit':
+            (sys / 'class/net/eth0').mkdir(parents=True)
         status = sys / 'kernel/debug/qca-dsa-nss/status'
         status.parent.mkdir(parents=True)
         if case.startswith('active-'):
@@ -55,7 +64,7 @@ printf() {{
  if [ "$1" != '%s' ] || [ "$2" != 1 ]; then command printf "$@"; return; fi
  echo write >> '{calls}'
  _writes=$(grep -c '^write$' '{calls}')
- if [ '{case}' = success ] || {{ [ '{case}' = link-settles ] && [ "$_writes" -ge 3 ]; }}; then
+ if [ '{case}' = success ] || [ '{case}' = success-dual-conduit ] || [ '{case}' = success-single-conduit ] || {{ [ '{case}' = link-settles ] && [ "$_writes" -ge 3 ]; }}; then
   echo Y > '{sys}/module/qca_dsa_nss/parameters/ready'
   command printf '%s' 1
   return 0
@@ -78,4 +87,12 @@ printf() {{
         lines = calls.read_text().splitlines() if calls.exists() else []
         observed = (result.returncode, lines.count('write'), lines.count('sleep'))
         assert observed == expected, (case, observed, expected, result.stderr)
+        if case == 'success-dual-conduit':
+            assert (sys / 'module/qca_dwmac_nss/parameters/fw_csum').read_text().strip() == '1'
+            assert (dwmac_dbg / 'ifmap').read_text().strip() == '0:eth0,1:eth1'
+            assert (dwmac_dbg / 'fw_mask').read_text().strip() == '3'
+        elif case == 'success-single-conduit':
+            assert (sys / 'module/qca_dwmac_nss/parameters/fw_csum').read_text().strip() == '1'
+            assert (dwmac_dbg / 'ifmap').read_text().strip() == '1:eth1'
+            assert (dwmac_dbg / 'fw_mask').read_text().strip() == '2'
         print('PASS NSS LAN startup: ' + case)

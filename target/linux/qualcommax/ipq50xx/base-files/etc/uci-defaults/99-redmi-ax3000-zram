@@ -9,6 +9,9 @@ if [ -r /sys/block/zram0/comp_algorithm ] &&
 fi
 
 uci -q set "system.@system[0].zram_comp_algo=$algo"
+if [ -z "$(uci -q get system.@system[0].zram_size_mb)" ]; then
+	uci -q set system.@system[0].zram_size_mb='112'
+fi
 uci -q commit system
 
 exit 0

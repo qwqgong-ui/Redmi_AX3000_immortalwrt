@@ -59,27 +59,25 @@ static void ath11k_hif_write32(struct ath11k_base *ab,u32 addr,u32 value) {
 TEST = r'''
 int main(void) {
  struct regs hw[]={ {.misc=IPQ_MISC},{.misc=QCN_MISC} };
- /* Independent values from fw-api qca5018/qcn6122 MISC register definitions. */
- assert(HAL_IPQ5018_REO1_MISC_CTL_FRAGMENT_DST_RING==0xe0000);
+ assert(HAL_REO1_MISC_CTL_FRAGMENT_DST_RING==GENMASK(20,17));
  for(unsigned chip=0;chip<2;chip++)for(unsigned enabled=0;enabled<2;enabled++){
   assert(hw[chip].misc==0x5d8);memset(writes,0,sizeof(writes));
   for(unsigned i=0;i<sizeof(registers)/sizeof(*registers);i++)registers[i]=0xd3fdf7a1;
   struct ath11k_base ab={.nss.enabled=enabled,.hw_params.regs=&hw[chip]};
   u32 general=registers[0],misc=registers[0x5d8/4];
   ath11k_hw_ipq5018_reo_setup(&ab);
-  assert(registers[0]==((general&~GENMASK(25,23))|BIT(2)|BIT(3)));
-  assert(registers[0x5d8/4]==((misc&~0xe0000)|(enabled?7U<<17:0)));
+  assert(registers[0]==((general&~GENMASK(25,23))|((enabled?7U:0U)<<23)|BIT(2)|BIT(3)));
+  /* Fragment destination ring in HAL_REO1_MISC_CTL must route to REO2SW1 (1) in BOTH NSS and host modes. */
+  assert(registers[0x5d8/4]==((misc&~GENMASK(20,17))|(1U<<17)));
   assert(writes[0x5d8/4]==1&&writes[0]==1);
-  /* Bit20 is outside this chip's three-bit destination field. */
-  assert((registers[0x5d8/4]&BIT(20))==(misc&BIT(20)));
   for(unsigned offset=0x564;offset<=0x570;offset+=4)
    assert(registers[offset/4]==HAL_DEFAULT_REO_TIMEOUT_USEC&&writes[offset/4]==1);
   for(unsigned offset=4;offset<=16;offset+=4){
-   assert(writes[offset/4]==!enabled);
-   if(!enabled)assert(registers[offset/4]==0x43214321);
+   assert(writes[offset/4]==1);
+   assert(registers[offset/4]==(enabled?0x11111111U:0x43214321U));
   }
  }
- puts("PASS actual IPQ5018/QCN6122 REO setup: official register/three-bit field, NSS/HOST routing, unrelated bits, aging and host hash maps");
+ puts("PASS actual IPQ5018/QCN6122 REO setup: unconditional MISC_CTL SW1 fragment routing, NSS SW1 map, host hash map, aging");
 }
 '''
 
@@ -90,17 +88,16 @@ def main():
     args = parser.parse_args()
     ath = args.backports / "drivers/net/wireless/ath/ath11k"
     source, header = (ath / "hw.c").read_text(), (ath / "hal.h").read_text()
-    mask = re.search(r"^#define HAL_IPQ5018_REO1_MISC_CTL_FRAGMENT_DST_RING[^\n]*",
+    mask = re.search(r"^#define HAL_REO1_MISC_CTL_FRAGMENT_DST_RING[^\n]*",
                      header, re.M)
-    # Keeps the old producer compilable for behavioral ablation.
-    mask = mask.group() if mask else "#define HAL_IPQ5018_REO1_MISC_CTL_FRAGMENT_DST_RING 0xe0000"
+    assert mask, "HAL_REO1_MISC_CTL_FRAGMENT_DST_RING missing from hal.h"
     values = {}
     for chip in ("ipq5018", "qcn6122"):
         table = re.search(r"const struct ath11k_hw_regs "+chip+r"_regs = \{(.*?)\n\};",
                           source, re.S).group(1)
         member = re.search(r"\.hal_reo1_misc_ctl\s*=\s*(0x[0-9a-fA-F]+)", table)
         values[chip] = member.group(1) if member else "0"
-    program = SHIM + mask + "\n" + extractor.function(source, "ath11k_hw_ipq5018_reo_setup")
+    program = SHIM + mask.group() + "\n" + extractor.function(source, "ath11k_hw_ipq5018_reo_setup")
     program += TEST.replace("IPQ_MISC", values["ipq5018"]).replace("QCN_MISC", values["qcn6122"])
     with tempfile.TemporaryDirectory(prefix="nss-fragment-route-") as directory:
         root = Path(directory)

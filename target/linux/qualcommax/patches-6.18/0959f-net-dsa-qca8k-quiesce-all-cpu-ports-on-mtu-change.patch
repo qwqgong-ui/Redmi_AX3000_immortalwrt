@@ -1,0 +1,49 @@
+From: Redmi AX3000 NSS Optimization <ax3000@local>
+Subject: [PATCH] net: dsa: qca8k: quiesce all active CPU ports on MTU change
+
+qca8k_port_change_mtu() hardcoded BIT(0) and BIT(6) when temporarily
+disabling CPU ports around QCA8K_MAX_FRAME_SIZE writes, overlooking CPU
+port 5 on dual-conduit QCA8337 boards such as Redmi AX3000 (where GMAC0
+is wired to switch port 5). Iterate dsa_switch_for_each_cpu_port() so
+every enabled CPU port is safely quiesced and re-enabled.
+
+--- a/drivers/net/dsa/qca/qca8k-common.c
++++ b/drivers/net/dsa/qca/qca8k-common.c
+@@ -919,6 +919,7 @@ void qca8k_port_disable(struct dsa_switc
+ int qca8k_port_change_mtu(struct dsa_switch *ds, int port, int new_mtu)
+ {
+ 	struct qca8k_priv *priv = ds->priv;
++	struct dsa_port *dp;
+ 	int ret;
+ 
+ 	/* We have only have a general MTU setting.
+@@ -934,21 +935,19 @@ int qca8k_port_change_mtu(struct dsa_swi
+ 	 * Turn off both cpu ports before applying the new value to prevent
+ 	 * this.
+ 	 */
+-	if (priv->port_enabled_map & BIT(0))
+-		qca8k_port_set_status(priv, 0, 0);
+-
+-	if (priv->port_enabled_map & BIT(6))
+-		qca8k_port_set_status(priv, 6, 0);
++	dsa_switch_for_each_cpu_port(dp, ds) {
++		if (priv->port_enabled_map & BIT(dp->index))
++			qca8k_port_set_status(priv, dp->index, 0);
++	}
+ 
+ 	/* Include L2 header / FCS length */
+ 	ret = qca8k_write(priv, QCA8K_MAX_FRAME_SIZE, new_mtu +
+ 			  ETH_HLEN + ETH_FCS_LEN);
+ 
+-	if (priv->port_enabled_map & BIT(0))
+-		qca8k_port_set_status(priv, 0, 1);
+-
+-	if (priv->port_enabled_map & BIT(6))
+-		qca8k_port_set_status(priv, 6, 1);
++	dsa_switch_for_each_cpu_port(dp, ds) {
++		if (priv->port_enabled_map & BIT(dp->index))
++			qca8k_port_set_status(priv, dp->index, 1);
++	}
+ 
+ 	return ret;
+ }

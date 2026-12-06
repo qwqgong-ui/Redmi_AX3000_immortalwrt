@@ -1,0 +1,38 @@
+#!/bin/sh /etc/rc.common
+
+START=19
+
+set_oom_adj() {
+	local target="$1" score="$2" comm_file pid comm
+
+	for comm_file in /proc/[0-9]*/comm; do
+		[ -r "$comm_file" ] || continue
+		read -r comm < "$comm_file" 2>/dev/null || continue
+		[ "$comm" = "$target" ] || continue
+		pid="${comm_file#/proc/}"
+		pid="${pid%/comm}"
+		[ -w "/proc/$pid/oom_score_adj" ] &&
+			printf '%s\n' "$score" > "/proc/$pid/oom_score_adj" 2>/dev/null
+	done
+}
+
+start() {
+	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || return 0
+
+	# Cap /tmp tmpfs so runaway logs or uploads cannot exhaust 175 MiB DDR3L.
+	mount -o remount,size=40M /tmp 2>/dev/null || true
+
+	# Protect core control-plane daemons; sacrifice Web UI first under extreme OOM.
+	set_oom_adj ubusd -900
+	set_oom_adj netifd -900
+	set_oom_adj hostapd -600
+	set_oom_adj wpa_supplicant -600
+	set_oom_adj wpad -600
+	set_oom_adj dnsmasq -500
+	set_oom_adj dropbear -500
+	set_oom_adj uhttpd 300
+}
+
+reload() {
+	start
+}

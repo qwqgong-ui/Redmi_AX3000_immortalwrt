@@ -98,14 +98,14 @@ index f79e9af..784b42d 100644
 +	struct ieee80211_sub_if_data *sdata;
 +
 +	if (!dev) {
-+		kfree(sk_buff);
++		dev_kfree_skb_any(sk_buff);
 +		return;
 +	}
 +
 +	netdev = (struct net_device *)dev;
 +	sdata = netdev_priv(netdev);
 +	if (sdata->dev != dev) {
-+		kfree(sk_buff);
++		dev_kfree_skb_any(sk_buff);
 +		return;
 +	}
 +	skb = (struct sk_buff *)sk_buff;
@@ -144,7 +144,7 @@ diff --git a/net/mac80211/rx.c b/net/mac80211/rx.c
 index b728246..52a10e5 100644
 --- a/net/mac80211/rx.c
 +++ b/net/mac80211/rx.c
-@@ -2740,6 +2740,60 @@ static bool ieee80211_frame_allowed(struct ieee80211_rx_data *rx, __le16 fc)
+@@ -2740,6 +2740,58 @@ static bool ieee80211_frame_allowed(struct ieee80211_rx_data *rx, __le16 fc)
  	return true;
  }
  
@@ -184,12 +184,10 @@ index b728246..52a10e5 100644
 +	skb_push(skb, ETH_HLEN);
 +	ret = nss_virt_if_tx_buf(sdata->nssctx, skb);
 +	if (ret) {
-+		if (net_ratelimit()) {
-+			if (NSS_TX_FAILURE_NOT_ENABLED == ret)
-+			  goto out;
++		skb_pull(skb, ETH_HLEN);
++		if (ret != NSS_TX_FAILURE_NOT_ENABLED && net_ratelimit())
 +			sdata_err(sdata, "NSS TX failed with error: %s\n",
 +				  nss_tx_status_str(ret));
-+		}
 +		goto out;
 +	}
 +
@@ -205,19 +203,21 @@ index b728246..52a10e5 100644
  static void ieee80211_deliver_skb_to_local_stack(struct sk_buff *skb,
  						 struct ieee80211_rx_data *rx)
  {
-@@ -2779,11 +2833,15 @@ static void ieee80211_deliver_skb_to_local_stack(struct sk_buff *skb,
+@@ -2779,11 +2831,17 @@ static void ieee80211_deliver_skb_to_local_stack(struct sk_buff *skb,
  			     !ether_addr_equal(ehdr->h_dest, sdata->vif.addr)))
  			ether_addr_copy(ehdr->h_dest, sdata->vif.addr);
  
 +#ifdef CPTCFG_MAC80211_NSS_SUPPORT
-+		netif_rx_nss(rx, skb);
-+#else
++		if (unlikely(sdata->nssctx)) {
++			netif_rx_nss(rx, skb);
++			return;
++		}
++#endif
  		/* deliver to local stack */
  		if (rx->list)
  			list_add_tail(&skb->list, rx->list);
  		else
  			netif_receive_skb(skb);
-+#endif
  	}
  }
  

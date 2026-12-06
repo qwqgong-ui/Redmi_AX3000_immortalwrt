@@ -21,7 +21,6 @@ ipq50xx_setup_interfaces()
 		;;
 	glinet,gl-x2000)
 		ucidef_set_interfaces_lan_wan "lan" "wan"
-	redmi,ax3000|\
 		;;
 	avm,fritzbox-4050|\
 	cmcc,mr3000d-ci|\
@@ -36,21 +35,12 @@ ipq50xx_setup_interfaces()
 	linksys,mx6200|\
 	liteon,wpx8324|\
 	wallys,dr5018s|\
-
-case "$board" in
-redmi,ax3000)
-	ucidef_set_network_device_conduit "lan1" "eth1"
-	ucidef_set_network_device_conduit "lan2" "eth1"
-	ucidef_set_network_device_conduit "lan3" "eth1"
-	ucidef_set_network_device_conduit "wan" "eth0"
-	;;
-esac
-
 	yuncore,ax830|\
 	yuncore,ax850)
 		ucidef_set_interfaces_lan_wan "lan" "wan"
 		;;
 	cmcc,pz-l8|\
+	redmi,ax3000|\
 	xiaomi,redmi-ax5400)
 		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"
 		ucidef_set_network_device_conduit "lan1" "eth1"

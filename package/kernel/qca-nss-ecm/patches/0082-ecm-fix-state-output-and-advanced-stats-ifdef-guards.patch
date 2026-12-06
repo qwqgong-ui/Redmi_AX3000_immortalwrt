@@ -1,0 +1,129 @@
+From: Redmi AX3000 NSS Optimization <ax3000@local>
+Subject: [PATCH] ecm: guard state-output and advanced-stats helpers in ecm_db
+
+Add missing #ifdef ECM_STATE_OUTPUT_ENABLE guards around the XML state
+serializers in ecm_db/{ecm_db,ecm_db_connection,ecm_db_host,ecm_db_node,
+ecm_db_mapping,ecm_db_multicast}.c and guard to_data_total/to_packet_total
+in ecm_db_multicast_connection_interface_heirarchy_stats_update() under
+#ifdef ECM_DB_ADVANCED_STATS_ENABLE so ECM builds cleanly with unused XML
+state serialization and advanced stats disabled.
+
+--- a/ecm_db/ecm_db.c
++++ b/ecm_db/ecm_db.c
+@@ -152,6 +152,7 @@
+  */
+ static struct ctl_table_header *ecm_db_ctl_table_header;
+ 
++#ifdef ECM_STATE_OUTPUT_ENABLE
+ /*
+  * ecm_db_adv_stats_state_write()
+  *	Write out advanced stats state
+@@ -193,6 +194,7 @@
+ 
+ 	return ecm_state_prefix_remove(sfi);
+ }
++#endif
+ 
+ /*
+  * ecm_db_get_defunct_all()
+--- a/ecm_db/ecm_db_connection.c
++++ b/ecm_db/ecm_db_connection.c
+@@ -3959,6 +3959,7 @@
+ }
+ EXPORT_SYMBOL(ecm_db_connection_add);
+ 
++#ifdef ECM_STATE_OUTPUT_ENABLE
+ #ifdef ECM_BRIDGE_VLAN_FILTERING_ENABLE
+ /*
+  * ecm_db_connection_vlan_filter_rule_state_get()
+@@ -4465,6 +4466,7 @@
+ 	return ecm_state_prefix_remove(sfi);
+ }
+ EXPORT_SYMBOL(ecm_db_connection_state_get);
++#endif
+ 
+ /*
+  * ecmECM_DB_CONNECTION_HASH_SLOTS_lengths_get()
+--- a/ecm_db/ecm_db_host.c
++++ b/ecm_db/ecm_db_host.c
+@@ -630,6 +630,7 @@
+ }
+ EXPORT_SYMBOL(ecm_db_host_add);
+ 
++#ifdef ECM_STATE_OUTPUT_ENABLE
+ /*
+  * ecm_db_host_state_get()
+  *	Prepare a host message
+@@ -722,6 +723,7 @@
+ 	return ecm_state_prefix_remove(sfi);
+ }
+ EXPORT_SYMBOL(ecm_db_host_state_get);
++#endif
+ 
+ /*
+  * ecm_db_host_hash_table_lengths_get()
+--- a/ecm_db/ecm_db_node.c
++++ b/ecm_db/ecm_db_node.c
+@@ -590,6 +590,7 @@
+ }
+ EXPORT_SYMBOL(ecm_db_node_add);
+ 
++#ifdef ECM_STATE_OUTPUT_ENABLE
+ /*
+  * ecm_db_node_state_get()
+  *	Prepare a node message
+@@ -673,6 +674,7 @@
+ 	return ecm_state_prefix_remove(sfi);
+ }
+ EXPORT_SYMBOL(ecm_db_node_state_get);
++#endif
+ 
+ /*
+  * ecm_db_node_hash_table_lengths_get()
+--- a/ecm_db/ecm_db_mapping.c
++++ b/ecm_db/ecm_db_mapping.c
+@@ -167,6 +167,7 @@
+ EXPORT_SYMBOL(ecm_db_mapping_data_stats_get);
+ #endif
+ 
++#ifdef ECM_STATE_OUTPUT_ENABLE
+ /*
+  * ecm_db_mapping_state_get()
+  *	Prepare a mapping message
+@@ -293,6 +294,7 @@
+ 	return ecm_state_prefix_remove(sfi);
+ }
+ EXPORT_SYMBOL(ecm_db_mapping_state_get);
++#endif
+ 
+ /*
+  * ecm_db_mapping_adress_get()
+--- a/ecm_db/ecm_db_multicast.c
++++ b/ecm_db/ecm_db_multicast.c
+@@ -210,8 +210,10 @@
+ 			ii_temp = ecm_db_multicast_if_instance_get_at_index(ii_temp, ECM_DB_IFACE_HEIRARCHY_MAX - 1);
+ 			ifaces = (struct ecm_db_iface_instance **)ii_temp;
+ 			ii = *ifaces;
++#ifdef ECM_DB_ADVANCED_STATS_ENABLE
+ 			ii->to_data_total += size;
+ 			ii->to_packet_total += packets;
++#endif
+ 		}
+ 	}
+ 	spin_unlock_bh(&ecm_db_lock);
+@@ -1046,6 +1048,7 @@
+ }
+ EXPORT_SYMBOL(ecm_db_multicast_connection_to_interfaces_clear);
+ 
++#ifdef ECM_STATE_OUTPUT_ENABLE
+ /*
+  * ecm_db_multicast_to_interfaces_xml_state_get()
+  *	Obtain XML state for the multicast destination interfaces list
+@@ -1084,6 +1087,7 @@
+ 
+ 	return ret;
+ }
++#endif
+ 
+ /*
+  * ecm_db_connection_mcuc_address_get()

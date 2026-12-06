@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=sqm-scripts-nss
 PKG_VERSION:=20261012
-PKG_RELEASE:=6
+PKG_RELEASE:=7
 PKG_FLAGS:=nonshared
 PKG_LICENSE:=GPL-2.0
 
@@ -14,7 +14,7 @@ define Package/sqm-scripts-nss
   SECTION:=net
   CATEGORY:=Base system
   TITLE:=SQM scripts for NSS firmware scheduling
-  DEPENDS:=@TARGET_qualcommax_ipq50xx +sqm-scripts +tc-full +nftables-json +kmod-qca-nss-drv-qdisc +kmod-qca-nss-drv-igs +ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus +ucode-mod-uloop +ucode-mod-rtnl
+  DEPENDS:=@TARGET_qualcommax_ipq50xx +sqm-scripts +tc-tiny +nftables-json +kmod-qca-nss-drv-qdisc +kmod-qca-nss-drv-igs +ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus +ucode-mod-uloop +ucode-mod-rtnl
   EXTRA_DEPENDS:=sqm-scripts (>=1.7.2-r4), ucode-mod-rtnl (>=2026.01.16~85922056-r3)
   PKGARCH:=all
 endef

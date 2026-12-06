@@ -55,6 +55,32 @@ def test_profile_and_kconfig_merge():
     assert "# CONFIG_KERNEL_MPTCP is not set" in profile
     assert "# CONFIG_KERNEL_NF_CONNTRACK_TIMEOUT is not set" in profile
     assert "CONFIG_KERNEL_SQUASHFS_FRAGMENT_CACHE_SIZE=2" in profile
+    assert "CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=64" in profile
+    assert "# CONFIG_KERNEL_KALLSYMS is not set" in profile
+    assert "# CONFIG_KERNEL_DEVMEM is not set" in profile
+    assert "CONFIG_NSS_DRV_LSO_RX_ENABLE=y" in profile
+    assert "# CONFIG_NSS_DRV_MIRROR_ENABLE is not set" in profile
+    assert "# CONFIG_PACKAGE_kmod-qca-nss-drv-mirror is not set" in profile
+    assert "CONFIG_PACKAGE_tc-tiny=y" in profile
+    assert "# CONFIG_PACKAGE_tc-full is not set" in profile
+    assert "# CONFIG_PACKAGE_MAC80211_DEBUGFS is not set" in profile
+    assert "# CONFIG_PACKAGE_MAC80211_MESH is not set" in profile
+    assert "CONFIG_PACKAGE_wpad-basic-mbedtls=y" in profile
+    assert "# CONFIG_PACKAGE_wpad-openssl is not set" in profile
+    assert "CONFIG_PACKAGE_apk-mbedtls=y" in profile
+    assert "# CONFIG_PACKAGE_apk-openssl is not set" in profile
+    assert "CONFIG_PACKAGE_libustream-mbedtls=y" in profile
+    assert "# CONFIG_PACKAGE_libustream-openssl is not set" in profile
+    assert "CONFIG_PACKAGE_luci-ssl=y" in profile
+    assert "# CONFIG_PACKAGE_dnsmasq_full_dnssec is not set" in profile
+    assert "CONFIG_PACKAGE_dnsmasq_full_nftset=y" in profile
+    assert "CONFIG_USE_GC_SECTIONS=y" in profile
+    assert "CONFIG_USE_LTO=y" in profile
+    assert 'CONFIG_TARGET_OPTIMIZATION="-Os -pipe -mcpu=cortex-a53+crc"' in profile
+    assert 'CONFIG_KERNEL_CFLAGS="-mtune=cortex-a53"' in profile
+    assert "CONFIG_DROPBEAR_DEFAULT_RECV_WINDOW=65536" in profile
+    assert "# CONFIG_PACKAGE_urngd is not set" in profile
+    assert "# CONFIG_PACKAGE_cpufreq is not set" in profile
 
     # 1. Run OpenWrt's actual scripts/config/conf (--olddefconfig) against Config-kernel.in + zram config.
     with tempfile.TemporaryDirectory(prefix="openwrt-kconf-test-") as tmp:
@@ -109,6 +135,8 @@ def test_profile_and_kconfig_merge():
             "# CONFIG_KERNEL_ELF_CORE is not set",
             "# CONFIG_KERNEL_FANOTIFY is not set",
             "# CONFIG_KERNEL_FHANDLE is not set",
+            "# CONFIG_KERNEL_KALLSYMS is not set",
+            "# CONFIG_KERNEL_DEVMEM is not set",
             "# CONFIG_KERNEL_KEYS is not set",
             "# CONFIG_KERNEL_POSIX_MQUEUE is not set",
             "# CONFIG_KERNEL_IPV6_SEG6_LWTUNNEL is not set",
@@ -171,12 +199,26 @@ def test_profile_and_kconfig_merge():
     expected_present = {
         "CONFIG_NR_CPUS=2",
         "CONFIG_LOG_BUF_SHIFT=16",
+        "# CONFIG_ALLOW_DEV_COREDUMP is not set",
         "# CONFIG_ARM64_CNP is not set",
+        "# CONFIG_ARM64_PAN is not set",
         "# CONFIG_ARM64_PTR_AUTH is not set",
         "# CONFIG_ARM64_PTR_AUTH_KERNEL is not set",
         "# CONFIG_ARM64_SVE is not set",
+        "# CONFIG_ARM64_SW_TTBR0_PAN is not set",
+        "# CONFIG_BLK_DEV_LOOP is not set",
         "# CONFIG_UNMAP_KERNEL_AT_EL0 is not set",
         "# CONFIG_COREDUMP is not set",
+        "# CONFIG_DEVMEM is not set",
+        "# CONFIG_JFFS2_FS is not set",
+        "# CONFIG_KALLSYMS is not set",
+        "# CONFIG_MTD_CFI is not set",
+        "# CONFIG_NET_DSA_QCA8K_LEDS_SUPPORT is not set",
+        "# CONFIG_PINCTRL_SINGLE is not set",
+        "# CONFIG_PPS is not set",
+        "# CONFIG_PTP_1588_CLOCK is not set",
+        "# CONFIG_SQUASHFS_COMPILE_DECOMP_MULTI_PERCPU is not set",
+        "CONFIG_SQUASHFS_COMPILE_DECOMP_SINGLE=y",
         "# CONFIG_CGROUPS is not set",
         "# CONFIG_KEYS is not set",
         "# CONFIG_MPTCP is not set",
@@ -232,7 +274,6 @@ def test_profile_and_kconfig_merge():
         "CONFIG_IO_URING=y",
         "CONFIG_SQUASHFS_FRAGMENT_CACHE_SIZE=2",
         # Other ipq50xx boards and IPQ5018 hardware still require these:
-        "CONFIG_BLK_DEV_LOOP=y",
         "CONFIG_MTD_NAND_CORE=y",
         "CONFIG_MTD_NAND_ECC=y",
         "CONFIG_MTD_SPI_NAND=y",
@@ -243,7 +284,6 @@ def test_profile_and_kconfig_merge():
         "CONFIG_PHY_QCOM_QUSB2=y",
         "CONFIG_AT803X_PHY=y",
         "CONFIG_QCA808X_PHY=y",
-        "CONFIG_DEV_COREDUMP=y",
         "CONFIG_DWMAC_IPQ5018=y",
         "CONFIG_NET_DSA_QCA8K=y",
         "CONFIG_CRYPTO_ZSTD=y",
@@ -261,7 +301,11 @@ def test_profile_and_kconfig_merge():
     assert re.search(r'bootargs-append\s*=\s*"[^"]*\bslub_max_order=1\b[^"]*"', dts), (
         "slub_max_order=1 missing from ipq5000-ax3000.dts bootargs-append"
     )
-    print("PASS profile/kconfig/DTS: real conf --olddefconfig + kernel-defaults merge (no CGROUPS/MEMCG/MPTCP/PAC/SVE/KPTI/QMP, keeps io_uring, NR_CPUS=2, LOG_BUF_SHIFT=16, ZRAM zstd, slub_max_order=1)")
+    assert re.search(r'bootargs-append\s*=\s*"[^"]*\bswiotlb=64\b[^"]*"', dts), (
+        "swiotlb=64 missing from ipq5000-ax3000.dts bootargs-append"
+    )
+    assert dts.count("eee-broken-1000t;") >= 2, "eee-broken-1000t missing on ge_phy / qca8337_4"
+    print("PASS profile/kconfig/DTS: real conf --olddefconfig + kernel-defaults merge (no ARM64_SW_TTBR0_PAN/KALLSYMS/DEVMEM/DEV_COREDUMP/CGROUPS/OpenSSL, mbedTLS unified, swiotlb=64, eee-broken-1000t)")
 
 
 def test_ax3000_irq_affinity():
@@ -406,8 +450,13 @@ def test_zram_uci_defaults():
                 assert not calls.exists(), (name, calls.read_text())
             else:
                 out = calls.read_text().splitlines()
-                assert out == [f"-q set system.@system[0].zram_comp_algo={expected}", "-q commit system"], (name, out)
-    print("PASS 99-redmi-ax3000-zram: zstd auto-select, lzo-rle fallback, substring/missing/board guards")
+                assert out == [
+                    f"-q set system.@system[0].zram_comp_algo={expected}",
+                    "-q get system.@system[0].zram_size_mb",
+                    "-q set system.@system[0].zram_size_mb=112",
+                    "-q commit system",
+                ], (name, out)
+    print("PASS 99-redmi-ax3000-zram: zstd auto-select, zram_size_mb=112 default, lzo-rle fallback, substring/missing/board guards")
 
 
 def test_nss_wifi_rps_and_ecm_ipv6_defaults():
@@ -663,18 +712,33 @@ def test_sysctl_conf_syntax():
             continue
         key, val = line.split("=", 1)
         values[key.strip()] = val.strip()
+    assert values["vm.swappiness"] == "150"
+    assert values["vm.min_free_kbytes"] == "4096"
+    assert values["vm.watermark_scale_factor"] == "30"
     assert values["vm.vfs_cache_pressure"] == "200"
     assert values["vm.watermark_boost_factor"] == "0"
     assert values["net.core.rmem_default"] == "65536"
     assert values["net.core.wmem_default"] == "65536"
+    assert values["net.core.optmem_max"] == "16384"
+    assert values["net.core.netdev_max_backlog"] == "256"
+    assert values["net.ipv4.tcp_mem"] == "1024 2048 3072"
+    assert values["net.ipv4.udp_mem"] == "512 1024 1536"
     assert values["net.ipv4.tcp_rmem"] == "4096 131072 1048576"
     assert values["net.ipv4.tcp_notsent_lowat"] == "65536"
     assert values["net.ipv4.tcp_fastopen"] == "3"
+    assert values["net.netfilter.nf_conntrack_max"] == "8192"
+    assert values["net.netfilter.nf_conntrack_expect_max"] == "128"
+    assert values["net.netfilter.nf_conntrack_helper"] == "0"
+    assert values["fs.suid_dumpable"] == "0"
+    assert values["net.ipv4.conf.all.accept_redirects"] == "0"
+    assert values["net.ipv4.conf.all.rp_filter"] == "2"
+    assert values["net.ipv6.conf.all.accept_redirects"] == "0"
     assert int(values["net.core.rmem_default"]) <= int(values["net.core.rmem_max"])
     assert int(values["net.core.wmem_default"]) <= int(values["net.core.wmem_max"])
-    rmem_parts = [int(x) for x in values["net.ipv4.tcp_rmem"].split()]
-    assert len(rmem_parts) == 3 and rmem_parts[0] <= rmem_parts[1] <= rmem_parts[2]
-    print("PASS 99-redmi-ax3000-net.conf: sysctl syntax and memory/TCP ordering invariants")
+    for key in ("net.ipv4.tcp_rmem", "net.ipv4.tcp_wmem", "net.ipv4.tcp_mem", "net.ipv4.udp_mem"):
+        parts = [int(x) for x in values[key].split()]
+        assert len(parts) == 3 and parts[0] <= parts[1] <= parts[2], (key, parts)
+    print("PASS 99-redmi-ax3000-net.conf: sysctl syntax, VM/TCP/UDP/conntrack caps, and security hardening invariants")
 
 
 def test_ath11k_nss_rx_buffer_2048():
@@ -740,7 +804,7 @@ def test_sqm_and_module_trim():
                 f"Source-Makefile: package/dummy/{p}/Makefile\nPackage: {p}\nVersion: 1\nDepends:\n"
                 f"Section: net\nCategory: Base system\nTitle: {p}\nDescription: {p}\n@@\n"
                 for p in (
-                    "tc", "tc-full", "ip", "nftables-json", "kmod-ifb", "kmod-sched-cake",
+                    "tc", "tc-tiny", "tc-full", "ip", "nftables-json", "kmod-ifb", "kmod-sched-cake",
                     "iptables", "iptables-mod-ipopt", "kmod-qca-nss-drv-qdisc", "kmod-qca-nss-drv-igs",
                     "ucode", "ucode-mod-fs", "ucode-mod-uci", "ucode-mod-ubus", "ucode-mod-uloop", "ucode-mod-rtnl",
                 )
@@ -764,11 +828,12 @@ def test_sqm_and_module_trim():
         r1 = subprocess.run([str(t / "conf"), "--olddefconfig", str(kconf)], cwd=t, text=True, capture_output=True)
         assert r1.returncode == 0 and r1.stderr == "", (r1.returncode, r1.stderr)
         c1 = set((t / ".config").read_text().splitlines())
-        assert {"CONFIG_PACKAGE_sqm-scripts=y", "CONFIG_PACKAGE_kmod-qca-nss-drv-qdisc=y", "CONFIG_PACKAGE_kmod-ifb=y"} <= c1
+        assert {"CONFIG_PACKAGE_sqm-scripts=y", "CONFIG_PACKAGE_kmod-qca-nss-drv-qdisc=y", "CONFIG_PACKAGE_kmod-ifb=y", "CONFIG_PACKAGE_tc-tiny=y"} <= c1
         assert {
             "# CONFIG_PACKAGE_kmod-sched-cake is not set",
             "# CONFIG_PACKAGE_iptables is not set",
             "# CONFIG_PACKAGE_iptables-mod-ipopt is not set",
+            "# CONFIG_PACKAGE_tc-full is not set",
         } <= c1
 
         # Generic non-NSS SQM mode: retains kmod-sched-cake, iptables, iptables-mod-ipopt.
@@ -828,6 +893,7 @@ def test_sqm_and_module_trim():
         ("package/kernel/linux/modules/netsupport.mk", "KernelPackage/sched-core", "AutoLoad,70, $(SCHED_MODULES_CORE)"),
         ("package/kernel/linux/modules/netsupport.mk", "KernelPackage/ppp", "AutoProbe,ppp_async"),
         ("package/kernel/linux/modules/netsupport.mk", "KernelPackage/mppe", "AutoProbe,ppp_mppe"),
+        ("package/kernel/linux/modules/netdevices.mk", "KernelPackage/ifb", "AutoLoad,34,ifb"),
         ("package/kernel/linux/modules/netdevices.mk", "KernelPackage/macvlan", "AutoProbe,macvlan"),
         ("package/kernel/linux/modules/lib.mk", "KernelPackage/lib-crc-ccitt", "AutoProbe,crc-ccitt"),
     ):
@@ -1327,6 +1393,387 @@ int main(void) {
     print("PASS qca-nss-drv 0225: SKBFL_ZEROCOPY_ENABLE checks shinfo->flags + rejects pp_recycle under ASan/UBSan")
 
 
+def test_wired_dual_conduit_and_dataplane_fixes():
+    net02 = ROOT / "target/linux/qualcommax/ipq50xx/base-files/etc/board.d/02_network"
+    leds01 = ROOT / "target/linux/qualcommax/ipq50xx/base-files/etc/board.d/01_leds"
+    subprocess.run(["sh", "-n", str(net02)], check=True)
+    subprocess.run(["sh", "-n", str(leds01)], check=True)
+    net02_txt = net02.read_text()
+    assert "redmi,ax3000|" in net02_txt
+    assert 'ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"' in net02_txt
+    leds01_txt = leds01.read_text()
+    assert "redmi,ax3000)" in leds01_txt
+    assert '"blue:wan-online" "wan" "link_1000"' in leds01_txt
+    assert '"yellow:wan" "wan" "link_10 link_100"' in leds01_txt
+
+    dwmac_ipq = (ROOT / "target/linux/qualcommax/files/drivers/net/ethernet/stmicro/stmmac/dwmac-ipq5018.c").read_text()
+    assert "plat_dat->dma_tx_size = 128;" in dwmac_ipq
+    assert "plat_dat->dma_rx_size = 128;" in dwmac_ipq
+
+    p958f = (ROOT / "target/linux/qualcommax/patches-6.18/0958f-net-stmmac-optimize-dp-owner-xmit-vlan-csum-and-ipq5018-rings.patch").read_text()
+    assert "VLAN_ETH_HLEN" in p958f
+    assert "dma_tx_size" in p958f and "dma_rx_size" in p958f
+    assert "smp_load_acquire(&priv->dp_owner)" in p958f
+
+    p959f = (ROOT / "target/linux/qualcommax/patches-6.18/0959f-net-dsa-qca8k-quiesce-all-cpu-ports-on-mtu-change.patch").read_text()
+    assert "dsa_switch_for_each_cpu_port(dp, ds)" in p959f
+
+    p763 = (ROOT / "target/linux/generic/pending-6.18/763-net-dsa-qca8k-report-port-statistics-from-the-MIB.patch").read_text()
+    assert "QCA8K_MIB_STATS_MDIO_INTERVAL" in p763 and "(15 * HZ)" in p763
+
+    dwmac_nss = (ROOT / "package/kernel/qca-dwmac-nss/src/qca_dwmac_nss.c").read_text()
+    assert "struct dwmac_nss_pcpu_stats" in dwmac_nss
+    assert "alloc_percpu(struct dwmac_nss_pcpu_stats)" in dwmac_nss
+    assert "free_percpu(dwmac_nss_ports[i].pcpu_stats);" in dwmac_nss
+    assert "atomic64_inc(" not in dwmac_nss, "Cross-core atomic64_inc left on hotpath in qca_dwmac_nss.c"
+
+    dsa_nss = (ROOT / "package/kernel/qca-dsa-nss/src/qca_dsa_nss.c").read_text()
+    assert "smp_load_acquire(&nodes[i].phase) == DSA_NSS_READY" in dsa_nss
+    assert "smp_store_release(&n->phase, DSA_NSS_READY);" in dsa_nss
+    print("PASS wired dual-conduit & dataplane: 02_network, 01_leds, stmmac 0958f, qca8k 0959f/763, per-CPU dwmac-nss, RCU dsa-nss")
+
+
+def test_ecm_trim_and_lazy_diag_ring():
+    ecm_mk = (ROOT / "package/kernel/qca-nss-ecm/Makefile").read_text()
+    for flag in (
+        "ECM_STATE_OUTPUT_ENABLE=n",
+        "ECM_DB_ADVANCED_STATS_ENABLE=n",
+        "ECM_TRACKER_DPI_SUPPORT_ENABLE=n",
+        "ECM_DB_CLASSIFIER_TYPE_ASSIGNMENTS_TRACK_ENABLE=n",
+        "ECM_BAND_STEERING_ENABLE=n",
+    ):
+        assert flag in ecm_mk, f"Missing {flag} in qca-nss-ecm/Makefile"
+    assert "ECM_NON_PORTED_SUPPORT_ENABLE=y" not in ecm_mk, "Non-ported must remain disabled until quiesced"
+
+    p78 = (ROOT / "package/kernel/qca-nss-ecm/patches/0078-nss-observe-bounded-per-flow-statistics-and-flush-reasons.patch").read_text()
+    assert "kvcalloc(ECM_NSS_SYNC_DIAG_SIZE" in p78
+    assert "kvfree(old);" in p78
+    assert "if (unlikely(READ_ONCE(ecm_nss_flow_sync_diag)))" in p78
+
+    p82 = (ROOT / "package/kernel/qca-nss-ecm/patches/0082-ecm-fix-state-output-and-advanced-stats-ifdef-guards.patch").read_text()
+    assert "#ifdef ECM_STATE_OUTPUT_ENABLE" in p82
+    assert "#ifdef ECM_DB_ADVANCED_STATS_ENABLE" in p82
+
+    nss_wifi_mk = (ROOT / "package/network/services/nss-wifi/Makefile").read_text()
+    assert "+kmod-ath11k-pci" not in nss_wifi_mk, "Dead kmod-ath11k-pci dep still in nss-wifi/Makefile"
+
+    netifd_mk = (ROOT / "package/network/config/netifd/Makefile").read_text()
+    assert "-DDEBUG=0" in netifd_mk and "-DDEBUG=1" not in netifd_mk
+    print("PASS ECM/module trim: 5 unused ECM subsystems off, 0078 lazy ring, 0082 guards, no ath11k-pci dep, netifd -DDEBUG=0")
+
+
+def test_idle_watchdogs_on_demand():
+    # 1. nss-neighbor.init: only spawn ucode daemon when an enabled STA wifi-iface exists.
+    nb_init = ROOT / "package/network/services/nss-wifi/files/nss-neighbor.init"
+    subprocess.run(["sh", "-n", str(nb_init)], check=True)
+    raw_nb = nb_init.read_text()
+    for has_sta, expect_spawn in ((False, False), (True, True)):
+        with tempfile.TemporaryDirectory(prefix="nss-nb-ondemand-") as tmp:
+            base = Path(tmp)
+            calls = base / "calls"
+            uci_stub = (
+                f'config_load() {{ :; }}\n'
+                f'config_foreach() {{\n'
+                f'  cb="$1"\n'
+                f'  if [ "{int(has_sta)}" = "1" ]; then "$cb" sta0; else "$cb" ap0; fi\n'
+                f'}}\n'
+                f'config_get() {{\n'
+                f'  case "$2:$3" in\n'
+                f'    sta0:mode) eval "$1=sta" ;;\n'
+                f'    ap0:mode) eval "$1=ap" ;;\n'
+                f'    *) eval "$1=" ;;\n'
+                f'  esac\n'
+                f'}}\n'
+                f'config_get_bool() {{ eval "$1=$4"; }}\n'
+                f'procd_open_instance() {{ echo open >> "{calls}"; }}\n'
+                f'procd_set_param() {{ echo "param:$*" >> "{calls}"; }}\n'
+                f'procd_close_instance() {{ echo close >> "{calls}"; }}\n'
+            )
+            script = raw_nb.replace(". /lib/functions.sh", ":")
+            res = subprocess.run(["sh"], input=uci_stub + script + "\nstart_service\n", text=True, capture_output=True)
+            assert res.returncode == 0 and res.stderr == "", (has_sta, res.stderr)
+            spawned = calls.exists() and "open" in calls.read_text()
+            assert spawned == expect_spawn, (has_sta, spawned, expect_spawn)
+
+    # 2. nss-sqm.init: only spawn ucode daemon when at least one sqm queue has enabled=1.
+    sqm_init = ROOT / "package/network/services/sqm-scripts-nss/files/nss-sqm.init"
+    subprocess.run(["sh", "-n", str(sqm_init)], check=True)
+    raw_sqm = sqm_init.read_text()
+    for sqm_en, expect_spawn in ((False, False), (True, True)):
+        with tempfile.TemporaryDirectory(prefix="nss-sqm-ondemand-") as tmp:
+            base = Path(tmp)
+            calls = base / "calls"
+            uci_stub = (
+                f'config_load() {{ :; }}\n'
+                f'config_foreach() {{ "$1" eth1; }}\n'
+                f'config_get_bool() {{ eval "$1={int(sqm_en)}"; }}\n'
+                f'procd_open_instance() {{ echo open >> "{calls}"; }}\n'
+                f'procd_set_param() {{ echo "param:$*" >> "{calls}"; }}\n'
+                f'procd_close_instance() {{ echo close >> "{calls}"; }}\n'
+            )
+            script = raw_sqm.replace(". /lib/functions.sh", ":")
+            res = subprocess.run(["sh"], input=uci_stub + script + "\nstart_service\n", text=True, capture_output=True)
+            assert res.returncode == 0 and res.stderr == "", (sqm_en, res.stderr)
+            spawned = calls.exists() and "open" in calls.read_text()
+            assert spawned == expect_spawn, (sqm_en, spawned, expect_spawn)
+    print("PASS idle ucode watchdogs: nss-neighbor & nss-sqm skip spawning when STA/SQM unused")
+
+
+def test_ath11k_mac80211_hostapd_fixes():
+    p237 = (ROOT / "package/kernel/mac80211/patches/nss/ath11k/237-006-ath11k-Allow-fast-rx-by-bypassing-stats-update.patch").read_text()
+    assert "--- a/drivers/net/wireless/ath/ath11k/mac.c" not in p237, "Duplicate STA_AUTHORIZED hunk left in 237-006"
+
+    p199 = (ROOT / "package/kernel/mac80211/patches/nss/ath11k/199-002-ath11k_nss-add-nss-driver-interface.patch").read_text()
+    idx_eapol = p199.index("ath11k_nss_rx_eapol_to_pae_group(")
+    eapol_fn = p199[idx_eapol:p199.index("\n+}\n", idx_eapol)]
+    assert eapol_fn.index("ETH_P_PAE") < eapol_fn.index("skb_ensure_writable("), "EAPOL must check ETH_P_PAE before skb_ensure_writable"
+    assert "+	u64 tx_bytes;" in p199 and "+	u64 rx_bytes;" in p199
+
+    p921 = (ROOT / "package/kernel/mac80211/patches/nss/ath11k/999-921-ath11k-nss-expose-wifili-peer-stats-in-debugfs.patch").read_text()
+    assert '"tx_bytes %llu\\n"' in p921 and '"rx_bytes %llu\\n"' in p921
+
+    p207 = (ROOT / "package/kernel/mac80211/patches/nss/subsys/207-mac80211-add-nss-redirect-support.patch").read_text()
+    assert "kfree(sk_buff);" not in p207 and p207.count("dev_kfree_skb_any(sk_buff);") == 2
+    assert "skb_pull(skb, ETH_HLEN);" in p207
+    assert "if (unlikely(sdata->nssctx))" in p207
+
+    p9984 = (ROOT / "package/kernel/mac80211/patches/nss-extra/ath11k/999-9984-ath11k-ipq5018-4level-thermal-throttling.patch").read_text()
+    assert "#define THERMAL_LEVELS  4" in p9984
+    assert "case ATH11K_HW_IPQ5018_HW10:" in p9984
+    assert "case ATH11K_HW_QCN6122_HW10:" in p9984
+    assert "ath11k_thermal_set_throttling(ar, 1);" in p9984
+
+    assert "\nCONFIG_WNM=y\n" in (ROOT / "package/network/services/hostapd/files/hostapd-basic.config").read_text()
+    assert "\nCONFIG_WNM=y\n" in (ROOT / "package/network/services/hostapd/files/wpa_supplicant-basic.config").read_text()
+    print("PASS ath11k/mac80211/hostapd: no dup branch, EAPOL fast-check, u64 peer stats, 207 RX batching/pull/free, 4-level thermal throttle, WNM")
+
+
+def test_commercial_oobe_thermal_oom_dns_dualboot():
+    base_dir = ROOT / "target/linux/qualcommax/ipq50xx/base-files"
+
+    # 1. ax3000-cpu-boost: START=12, schedutil + boost=1 + 1008-1200 MHz
+    boost = (base_dir / "etc/init.d/ax3000-cpu-boost").read_text()
+    assert "START=12" in boost
+    with tempfile.TemporaryDirectory(prefix="ax3000-boost-test-") as tmp:
+        b = Path(tmp)
+        (b / "tmp/sysinfo").mkdir(parents=True)
+        (b / "tmp/sysinfo/board_name").write_text("redmi,ax3000\n")
+        cpufreq = b / "sys/devices/system/cpu/cpufreq"
+        pol = cpufreq / "policy0"
+        pol.mkdir(parents=True)
+        (pol / "scaling_boost_frequencies").write_text("1200000\n")
+        (pol / "scaling_available_governors").write_text("performance schedutil powersave\n")
+        for f in ("scaling_governor", "scaling_min_freq", "scaling_max_freq"):
+            (pol / f).write_text("1008000\n")
+        (cpufreq / "boost").write_text("0\n")
+        s = boost.replace("/tmp/sysinfo", str(b / "tmp/sysinfo")).replace("/sys/", str(b / "sys") + "/")
+        res = subprocess.run(["sh"], input="logger() { :; }\n" + s + "\nstart\n", text=True, capture_output=True)
+        assert res.returncode == 0 and res.stderr == "", res.stderr
+        assert (pol / "scaling_governor").read_text().strip() == "schedutil"
+        assert (cpufreq / "boost").read_text().strip() == "1"
+        assert (pol / "scaling_min_freq").read_text().strip() == "1008000"
+        assert (pol / "scaling_max_freq").read_text().strip() == "1200000"
+
+    # 2. ax3000-oom-protect: remount /tmp 40M + oom_score_adj for core daemons
+    oom = (base_dir / "etc/init.d/ax3000-oom-protect").read_text()
+    with tempfile.TemporaryDirectory(prefix="ax3000-oom-test-") as tmp:
+        b = Path(tmp)
+        (b / "tmp/sysinfo").mkdir(parents=True)
+        (b / "tmp/sysinfo/board_name").write_text("redmi,ax3000\n")
+        for pid, comm in ((101, "ubusd"), (102, "netifd"), (103, "wpad"), (104, "dnsmasq"), (105, "uhttpd")):
+            pdir = b / "proc" / str(pid)
+            pdir.mkdir(parents=True)
+            (pdir / "comm").write_text(comm + "\n")
+            (pdir / "oom_score_adj").write_text("0\n")
+        mount_log = b / "mount.log"
+        s = oom.replace("/tmp/sysinfo", str(b / "tmp/sysinfo")).replace("/proc/", str(b / "proc") + "/")
+        harness = f'mount() {{ echo "$*" >> "{mount_log}"; }}\n'
+        res = subprocess.run(["sh"], input=harness + s + "\nstart\n", text=True, capture_output=True)
+        assert res.returncode == 0 and res.stderr == "", res.stderr
+        assert "-o remount,size=40M /tmp" in mount_log.read_text()
+        assert (b / "proc/101/oom_score_adj").read_text().strip() == "-900"
+        assert (b / "proc/102/oom_score_adj").read_text().strip() == "-900"
+        assert (b / "proc/103/oom_score_adj").read_text().strip() == "-600"
+        assert (b / "proc/104/oom_score_adj").read_text().strip() == "-500"
+        assert (b / "proc/105/oom_score_adj").read_text().strip() == "300"
+
+    # 3. 99-redmi-ax3000-net-tune: disables flow_offloading & packet_steering, tunes uhttpd/syslog/hostname
+    nt = (base_dir / "etc/uci-defaults/99-redmi-ax3000-net-tune").read_text()
+    with tempfile.TemporaryDirectory(prefix="ax3000-nt-test-") as tmp:
+        b = Path(tmp)
+        (b / "tmp/sysinfo").mkdir(parents=True)
+        (b / "tmp/sysinfo/board_name").write_text("redmi,ax3000\n")
+        calls = b / "uci.log"
+        s = nt.replace("/tmp/sysinfo", str(b / "tmp/sysinfo")).replace(". /lib/functions.sh", ":")
+        harness = (
+            f'config_load() {{ :; }}\n'
+            f'config_foreach() {{ "$1" dev0; }}\n'
+            f'config_get() {{ eval "$1=br-lan"; }}\n'
+            f'uci() {{\n'
+            f'  echo "$*" >> "{calls}"\n'
+            f'  case "$*" in\n'
+            f'    *"get uhttpd.main"*) echo uhttpd; return 0 ;;\n'
+            f'    *"get system.@system[0].log_size"*) echo 128; return 0 ;;\n'
+            f'    *"get system.@system[0].hostname"*) echo ImmortalWrt; return 0 ;;\n'
+            f'  esac\n'
+            f'  return 0\n'
+            f'}}\n'
+        )
+        res = subprocess.run(["sh"], input=harness + s, text=True, capture_output=True)
+        assert res.returncode == 0 and res.stderr == "", res.stderr
+        log = calls.read_text()
+        for expected in (
+            "firewall.@defaults[0].flow_offloading=0",
+            "firewall.@defaults[0].flow_offloading_hw=0",
+            "firewall.@defaults[0].fullcone=0",
+            "network.@globals[0].packet_steering=0",
+            "network.dev0.igmp_snooping=1",
+            "uhttpd.main.max_connections=20",
+            "system.@system[0].log_size=64",
+            "system.@system[0].hostname=Redmi-AX3000",
+        ):
+            assert expected in log, f"Missing {expected} in net-tune calls"
+
+    # 4. 99-redmi-ax3000-dns-cache-rr: cachesize=1500, min_cache_ttl=0, nonegcache=0, fast_dns_retry, dns_tcp_timeout
+    dns = (base_dir / "etc/uci-defaults/99-redmi-ax3000-dns-cache-rr").read_text()
+    with tempfile.TemporaryDirectory(prefix="ax3000-dns-test-") as tmp:
+        b = Path(tmp)
+        (b / "tmp/sysinfo").mkdir(parents=True)
+        (b / "tmp/sysinfo/board_name").write_text("redmi,ax3000\n")
+        calls = b / "uci.log"
+        s = dns.replace("/tmp/sysinfo", str(b / "tmp/sysinfo")).replace(". /lib/functions.sh", ":")
+        harness = (
+            f'config_load() {{ :; }}\n'
+            f'config_foreach() {{ "$1" cfg0; }}\n'
+            f'config_get() {{\n'
+            f'  case "$3" in\n'
+            f'    cachesize) eval "$1=8000" ;;\n'
+            f'    min_cache_ttl) eval "$1=3600" ;;\n'
+            f'    nonegcache) eval "$1=1" ;;\n'
+            f'    *) eval "$1=" ;;\n'
+            f'  esac\n'
+            f'}}\n'
+            f'uci() {{ echo "$*" >> "{calls}"; }}\n'
+        )
+        res = subprocess.run(["sh"], input=harness + s, text=True, capture_output=True)
+        assert res.returncode == 0 and res.stderr == "", res.stderr
+        log = calls.read_text()
+        for expected in (
+            "dhcp.cfg0.cachesize=1500",
+            "dhcp.cfg0.cache_rr=64",
+            "dhcp.cfg0.cache_rr=65",
+            "dhcp.cfg0.min_cache_ttl=0",
+            "dhcp.cfg0.nonegcache=0",
+            "dhcp.cfg0.fast_dns_retry=250,2000",
+            "dhcp.cfg0.dns_tcp_timeout=500,1500",
+        ):
+            assert expected in log, f"Missing {expected} in dns-cache-rr calls"
+
+    # 5. 99-redmi-ax3000-wifi-defaults: sets CN/HE160/distinct SSIDs/11k/11v on fresh boot, preserves custom SSID
+    wifi = (base_dir / "etc/uci-defaults/99-redmi-ax3000-wifi-defaults").read_text()
+    with tempfile.TemporaryDirectory(prefix="ax3000-wifi-test-") as tmp:
+        b = Path(tmp)
+        (b / "tmp/sysinfo").mkdir(parents=True)
+        (b / "tmp/sysinfo/board_name").write_text("redmi,ax3000\n")
+        (b / "etc/config").mkdir(parents=True)
+        (b / "etc/config/wireless").write_text("")
+        (b / "sys/class/net/eth1").mkdir(parents=True)
+        (b / "sys/class/net/eth1/address").write_text("aa:bb:cc:dd:1a:2b\n")
+        calls = b / "uci.log"
+        s = (
+            wifi.replace("/tmp/sysinfo", str(b / "tmp/sysinfo"))
+            .replace("/etc/config/wireless", str(b / "etc/config/wireless"))
+            .replace("/sys/", str(b / "sys") + "/")
+            .replace(". /lib/functions.sh", ":")
+        )
+        harness = (
+            f'config_load() {{ :; }}\n'
+            f'config_foreach() {{\n'
+            f'  if [ "$2" = "wifi-device" ]; then "$1" radio0; "$1" radio1;\n'
+            f'  else "$1" ap2g; "$1" ap5g; "$1" custom; fi\n'
+            f'}}\n'
+            f'config_get() {{\n'
+            f'  case "$2:$3" in\n'
+            f'    radio0:band) eval "$1=2g" ;;\n'
+            f'    radio1:band) eval "$1=5g" ;;\n'
+            f'    radio1:htmode) eval "$1=HE80" ;;\n'
+            f'    ap2g:mode|ap5g:mode|custom:mode) eval "$1=ap" ;;\n'
+            f'    ap2g:ssid|ap5g:ssid) eval "$1=ImmortalWrt" ;;\n'
+            f'    custom:ssid) eval "$1=MyHomeWiFi" ;;\n'
+            f'    ap2g:device|custom:device) eval "$1=radio0" ;;\n'
+            f'    ap5g:device) eval "$1=radio1" ;;\n'
+            f'    *) eval "$1=" ;;\n'
+            f'  esac\n'
+            f'}}\n'
+            f'uci() {{ echo "$*" >> "{calls}"; }}\n'
+        )
+        res = subprocess.run(["sh"], input=harness + s, text=True, capture_output=True)
+        assert res.returncode == 0 and res.stderr == "", res.stderr
+        log = calls.read_text()
+        for expected in (
+            "wireless.radio0.country=CN",
+            "wireless.radio1.country=CN",
+            "wireless.radio1.htmode=HE160",
+            "wireless.radio1.he_bss_color_enabled=1",
+            "wireless.ap2g.ssid=Redmi-AX3000_1A2B",
+            "wireless.ap5g.ssid=Redmi-AX3000_1A2B_5G",
+            "wireless.ap5g.ieee80211k=1",
+            "wireless.ap5g.bss_transition=1",
+        ):
+            assert expected in log, f"Missing {expected} in wifi-defaults calls"
+        assert "wireless.custom." not in log, "Custom user SSID must not be overwritten"
+
+    # 6. 90-ax3000-ecm-defunct hotplug: flushes WAN/PPPoE on ifdown/ifupdate, ignores LAN and >15-char names
+    hp = (base_dir / "etc/hotplug.d/iface/90-ax3000-ecm-defunct").read_text()
+    for action, iface, dev, expected in (
+        ("ifdown", "wan", "pppoe-wan", "pppoe-wan"),
+        ("ifupdate", "wan", "eth0", "eth0"),
+        ("ifup", "wan", "eth0", ""),
+        ("ifdown", "lan", "br-lan", ""),
+        ("ifdown", "wan", "0123456789abcdef", ""),
+    ):
+        with tempfile.TemporaryDirectory(prefix="ax3000-hp-test-") as tmp:
+            b = Path(tmp)
+            ecm_sys = b / "proc/sys/net/ecm/defunct_by_iface"
+            ecm_sys.parent.mkdir(parents=True)
+            ecm_sys.write_text("")
+            s = hp.replace("/proc/sys/net/ecm/defunct_by_iface", str(ecm_sys))
+            env = dict(os.environ, ACTION=action, INTERFACE=iface, DEVICE=dev)
+            res = subprocess.run(["sh"], input=s, env=env, text=True, capture_output=True)
+            assert res.returncode == 0, (action, iface, dev, res.stderr)
+            assert ecm_sys.read_text().strip() == expected, (action, iface, dev, ecm_sys.read_text())
+
+    # 7. mi_dualboot.sh: single batched fw_setenv -s - write
+    db = (base_dir / "lib/upgrade/mi_dualboot.sh").read_text()
+    with tempfile.TemporaryDirectory(prefix="ax3000-dualboot-test-") as tmp:
+        b = Path(tmp)
+        env_log = b / "fw_setenv.log"
+        cnt_log = b / "fw_setenv.cnt"
+        s = db.replace(". /lib/functions.sh", ":")
+        harness = (
+            f'v() {{ :; }}\n'
+            f'mkdir() {{ :; }}\n'
+            f'find_mtd_index() {{ echo 18; }}\n'
+            f'fw_printenv() {{ return 0; }}\n'
+            f'fw_setenv() {{\n'
+            f'  echo "$*" >> "{cnt_log}"\n'
+            f'  cat >> "{env_log}"\n'
+            f'}}\n'
+        )
+        res = subprocess.run(["sh"], input=harness + s + "\nmi_dualboot_do_upgrade\n", text=True, capture_output=True)
+        assert res.returncode == 0 and res.stderr == "", res.stderr
+        assert cnt_log.read_text().splitlines() == ["-s -"], cnt_log.read_text()
+        assert env_log.read_text().splitlines() == [
+            "flag_boot_rootfs 0",
+            "flag_last_success 0",
+            "flag_ota_reboot 0",
+            "flag_boot_success 1",
+            "flag_try_sys1_failed 0",
+            "flag_try_sys2_failed 0",
+        ]
+    print("PASS commercial OOBE/thermal/OOM/DNS/Wi-Fi/hotplug/dualboot: all 7 runtime scripts verified")
+
+
 if __name__ == "__main__":
     test_ecm_256m_profile_makefile()
     test_profile_and_kconfig_merge()
@@ -1339,3 +1786,8 @@ if __name__ == "__main__":
     test_sqm_and_module_trim()
     test_ecm_ipv6_fast_skip_and_defunct_sysctl()
     test_nss_drv_zerocopy_reuse_flag()
+    test_wired_dual_conduit_and_dataplane_fixes()
+    test_ecm_trim_and_lazy_diag_ring()
+    test_idle_watchdogs_on_demand()
+    test_ath11k_mac80211_hostapd_fixes()
+    test_commercial_oobe_thermal_oom_dns_dualboot()

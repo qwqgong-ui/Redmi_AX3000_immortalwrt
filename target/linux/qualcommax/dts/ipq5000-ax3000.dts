@@ -27,7 +27,7 @@
 	};
 
 	chosen {
-		bootargs-append = " root=/dev/ubiblock0_1 rootwait coherent_pool=512K slub_max_order=1";
+		bootargs-append = " root=/dev/ubiblock0_1 rootwait coherent_pool=512K slub_max_order=1 swiotlb=64";
 		stdout-path = "serial0:115200n8";
 	};
 
@@ -314,6 +314,7 @@
 
 &ge_phy {
 	qcom,dac-preset-short-cable;
+	eee-broken-1000t;
 };
 
 &mdio1 {
@@ -340,6 +341,7 @@
 
 	qca8337_4: ethernet-phy@4 {
 		reg = <4>;
+		eee-broken-1000t;
 	};
 
 	ethernet-switch@17 {

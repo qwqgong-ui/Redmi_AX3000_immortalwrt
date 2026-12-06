@@ -1,0 +1,82 @@
+From: Redmi AX3000 NSS Optimization <ax3000@local>
+Subject: [PATCH] net: stmmac: optimize dp_owner xmit fast-path, single-VLAN csum and platform ring defaults
+
+1. In stmmac_xmit(), check priv->dp_owner before touching skb_shinfo(skb)
+   (nr_frags, gso_type) so claimed NSS conduits avoid an unnecessary cold
+   tail-cacheline fetch on every host-to-NSS TX packet.
+2. In stmmac_has_ip_ethertype(), accept single-VLAN frames (depth <=
+   VLAN_ETH_HLEN) so host-mode stmmac under qca-8021q uses GMAC hardware
+   checksum offload instead of falling back to skb_checksum_help() on
+   every packet (double-tagged QinQ frames remain rejected at depth 22).
+3. Allow platform glue (dwmac-ipq5018) to specify default dma_tx_size and
+   dma_rx_size (e.g. 128 on 256 MiB IPQ5018) to shrink idle host ring and
+   coherent DMA pool memory while preserving ethtool -G overrides.
+
+--- a/include/linux/stmmac.h
++++ b/include/linux/stmmac.h
+@@ -241,6 +241,8 @@
+ 	int unicast_filter_entries;
+ 	int tx_fifo_size;
+ 	int rx_fifo_size;
++	unsigned int dma_tx_size;
++	unsigned int dma_rx_size;
+ 	u32 host_dma_width;
+ 	u32 rx_queues_to_use;
+ 	u32 tx_queues_to_use;
+--- a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
++++ b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+@@ -4371,9 +4371,9 @@
+ 	dma_conf->dma_rx_size = priv->dma_conf.dma_rx_size;
+ 
+ 	if (!dma_conf->dma_tx_size)
+-		dma_conf->dma_tx_size = DMA_DEFAULT_TX_SIZE;
++		dma_conf->dma_tx_size = priv->plat->dma_tx_size ?: DMA_DEFAULT_TX_SIZE;
+ 	if (!dma_conf->dma_rx_size)
+-		dma_conf->dma_rx_size = DMA_DEFAULT_RX_SIZE;
++		dma_conf->dma_rx_size = priv->plat->dma_rx_size ?: DMA_DEFAULT_RX_SIZE;
+ 
+ 	/* Earlier check for TBS */
+ 	for (chan = 0; chan < priv->plat->tx_queues_to_use; chan++) {
+@@ -5035,7 +5035,7 @@
+ 	proto = __vlan_get_protocol(skb, eth_header_parse_protocol(skb),
+ 				    &depth);
+ 
+-	return (depth <= ETH_HLEN) &&
++	return (depth <= VLAN_ETH_HLEN) &&
+ 		(proto == htons(ETH_P_IP) || proto == htons(ETH_P_IPV6));
+ }
+ 
+@@ -5051,16 +5051,16 @@
+ {
+ 	unsigned int first_entry, tx_packets, enh_desc;
+ 	struct stmmac_priv *priv = netdev_priv(dev);
+-	unsigned int nopaged_len = skb_headlen(skb);
++	const struct qca_dwmac_dp_owner *owner;
++	unsigned int nopaged_len;
+ 	int i, csum_insertion = 0, is_jumbo = 0;
+-	u32 queue = skb_get_queue_mapping(skb);
+-	int nfrags = skb_shinfo(skb)->nr_frags;
+-	int gso = skb_shinfo(skb)->gso_type;
++	u32 queue;
++	int nfrags;
++	int gso;
+ 	struct stmmac_txq_stats *txq_stats;
+ 	struct dma_edesc *tbs_desc = NULL;
+ 	struct dma_desc *desc, *first;
+ 	struct stmmac_tx_queue *tx_q;
+-	const struct qca_dwmac_dp_owner *owner;
+ 	bool has_vlan, set_ic;
+ 	int entry, first_tx;
+ 	dma_addr_t des;
+@@ -5070,6 +5070,11 @@
+ 	owner = smp_load_acquire(&priv->dp_owner);
+ 	if (unlikely(owner))
+ 		return owner->xmit(skb, priv->dp_ctx);
++
++	nopaged_len = skb_headlen(skb);
++	queue = skb_get_queue_mapping(skb);
++	nfrags = skb_shinfo(skb)->nr_frags;
++	gso = skb_shinfo(skb)->gso_type;
+ 
+ 	tx_q = &priv->dma_conf.tx_queue[queue];
+ 	txq_stats = &priv->xstats.txq_stats[queue];

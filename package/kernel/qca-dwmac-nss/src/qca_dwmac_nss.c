@@ -45,6 +45,7 @@
 #include <linux/seq_file.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
+#include <linux/u64_stats_sync.h>
 #include <linux/uaccess.h>
 #include <linux/soc/qcom/qca_dwmac.h>
 #include <linux/firmware/qcom/qcom_scm.h>
@@ -112,6 +113,13 @@ enum dwmac_nss_port_state {
 	DWMAC_NSS_PORT_STARTED,		/* host DMA parked, fw owns the GMAC */
 };
 
+struct dwmac_nss_pcpu_stats {
+	u64_stats_t tx_redirect_pkts;
+	u64_stats_t tx_busy;
+	u64_stats_t rx_fw_pkts;
+	struct u64_stats_sync syncp;
+};
+
 struct dwmac_nss_port {
 	int if_num;
 	struct net_device *netdev;	/* held while armed */
@@ -125,9 +133,7 @@ struct dwmac_nss_port {
 	bool features_raised;		/* fw data-plane features applied */
 	struct nss_dp_data_plane_ops *dp_ops;
 	struct nss_dp_data_plane_ctx *dpc;
-	atomic64_t tx_redirect_pkts;
-	atomic64_t tx_busy;
-	atomic64_t rx_fw_pkts;
+	struct dwmac_nss_pcpu_stats __percpu *pcpu_stats;
 	/*
 	 * Shadow of what the firmware last acknowledged about the link, so
 	 * redundant notifies are skipped and a failed one forces a retry -
@@ -181,10 +187,16 @@ static netdev_tx_t dwmac_nss_fw_xmit(struct sk_buff *skb, void *ctx)
 	}
 
 	ret = port->dp_ops->xmit(port->dpc, skb);
-	if (unlikely(ret == NETDEV_TX_BUSY))
-		atomic64_inc(&port->tx_busy);
-	else
-		atomic64_inc(&port->tx_redirect_pkts);
+	if (likely(port->pcpu_stats)) {
+		struct dwmac_nss_pcpu_stats *stats = this_cpu_ptr(port->pcpu_stats);
+
+		u64_stats_update_begin(&stats->syncp);
+		if (unlikely(ret == NETDEV_TX_BUSY))
+			u64_stats_inc(&stats->tx_busy);
+		else
+			u64_stats_inc(&stats->tx_redirect_pkts);
+		u64_stats_update_end(&stats->syncp);
+	}
 	return ret;
 }
 
@@ -918,7 +930,13 @@ void nss_dp_receive(struct net_device *netdev, struct sk_buff *skb,
 		return;
 	}
 
-	atomic64_inc(&port->rx_fw_pkts);
+	if (likely(port->pcpu_stats)) {
+		struct dwmac_nss_pcpu_stats *stats = this_cpu_ptr(port->pcpu_stats);
+
+		u64_stats_update_begin(&stats->syncp);
+		u64_stats_inc(&stats->rx_fw_pkts);
+		u64_stats_update_end(&stats->syncp);
+	}
 
 	/*
 	 * No dev_sw_netstats_rx_add() here, unlike qca-ppe-nss: it requires
@@ -1526,12 +1544,34 @@ static int dwmac_nss_status_show(struct seq_file *m, void *v)
 			   port->fw_link_up ? "up" : "down",
 			   port->fw_link_failed ? " (notify-failed)" : "",
 			   port->start_pending ? " (waiting for link)" : "");
-		seq_printf(m, "  tx_redirect=%lld tx_busy=%lld rx_fw=%lld link_changes=%d link_skipped=%d\n",
-			   (long long)atomic64_read(&port->tx_redirect_pkts),
-			   (long long)atomic64_read(&port->tx_busy),
-			   (long long)atomic64_read(&port->rx_fw_pkts),
-			   atomic_read(&port->fw_link_changes),
-			   atomic_read(&port->fw_link_skipped));
+		{
+			u64 tx_redirect = 0, tx_busy = 0, rx_fw = 0;
+
+			if (port->pcpu_stats) {
+				int cpu;
+
+				for_each_possible_cpu(cpu) {
+					const struct dwmac_nss_pcpu_stats *stats =
+						per_cpu_ptr(port->pcpu_stats, cpu);
+					unsigned int start;
+					u64 r_tx, r_busy, r_rx;
+
+					do {
+						start = u64_stats_fetch_begin(&stats->syncp);
+						r_tx = u64_stats_read(&stats->tx_redirect_pkts);
+						r_busy = u64_stats_read(&stats->tx_busy);
+						r_rx = u64_stats_read(&stats->rx_fw_pkts);
+					} while (u64_stats_fetch_retry(&stats->syncp, start));
+					tx_redirect += r_tx;
+					tx_busy += r_busy;
+					rx_fw += r_rx;
+				}
+			}
+			seq_printf(m, "  tx_redirect=%llu tx_busy=%llu rx_fw=%llu link_changes=%d link_skipped=%d\n",
+				   tx_redirect, tx_busy, rx_fw,
+				   atomic_read(&port->fw_link_changes),
+				   atomic_read(&port->fw_link_skipped));
+		}
 		if (port->state >= DWMAC_NSS_PORT_ARMED && port->netdev) {
 			u32 st = qca_dwmac_dp_dma_status(port->netdev);
 			struct qca_dwmac_dp_rings r;
@@ -1597,15 +1637,26 @@ static void qca_dwmac_nss_tcsr_set(void)
 
 static int __init qca_dwmac_nss_init(void)
 {
-	int ret, i;
+	int ret, i, cpu;
 
-	for (i = 0; i < NSS_DP_MAX_INTERFACES; i++)
+	for (i = 0; i < NSS_DP_MAX_INTERFACES; i++) {
 		mutex_init(&dwmac_nss_ports[i].link_lock);
+		dwmac_nss_ports[i].pcpu_stats =
+			alloc_percpu(struct dwmac_nss_pcpu_stats);
+		if (!dwmac_nss_ports[i].pcpu_stats) {
+			ret = -ENOMEM;
+			goto err_free_stats;
+		}
+		for_each_possible_cpu(cpu)
+			u64_stats_init(&per_cpu_ptr(dwmac_nss_ports[i].pcpu_stats,
+						    cpu)->syncp);
+	}
 
 	if (fw_if < NSS_DP_START_IFNUM || fw_if >= NSS_DP_MAX_INTERFACES) {
 		pr_err("qca-dwmac-nss: fw_if %d out of range 0..%d\n",
 		       fw_if, NSS_DP_MAX_INTERFACES - 1);
-		return -EINVAL;
+		ret = -EINVAL;
+		goto err_free_stats;
 	}
 
 	/* the legacy pair first, then ifmap on top for the ports it names */
@@ -1614,7 +1665,7 @@ static int __init qca_dwmac_nss_init(void)
 		ret = dwmac_nss_ifmap_apply(ifmap);
 		if (ret) {
 			pr_err("qca-dwmac-nss: bad ifmap '%s' (%d)\n", ifmap, ret);
-			return ret;
+			goto err_free_stats;
 		}
 	}
 
@@ -1622,7 +1673,7 @@ static int __init qca_dwmac_nss_init(void)
 
 	ret = register_netdevice_notifier(&dwmac_nss_netdev_nb);
 	if (ret)
-		return ret;
+		goto err_free_stats;
 
 	dwmac_nss_dentry = debugfs_create_dir("qca-dwmac-nss", NULL);
 	debugfs_create_file("status", 0444, dwmac_nss_dentry, NULL,
@@ -1647,6 +1698,13 @@ static int __init qca_dwmac_nss_init(void)
 		pr_info("qca-dwmac-nss: nss-dp glue for IPQ5018 loaded (%s)\n", map);
 	}
 	return 0;
+
+err_free_stats:
+	for (i = 0; i < NSS_DP_MAX_INTERFACES; i++) {
+		free_percpu(dwmac_nss_ports[i].pcpu_stats);
+		dwmac_nss_ports[i].pcpu_stats = NULL;
+	}
+	return ret;
 }
 
 static void __exit qca_dwmac_nss_exit(void)
@@ -1668,6 +1726,10 @@ static void __exit qca_dwmac_nss_exit(void)
 	debugfs_remove_recursive(dwmac_nss_dentry);
 	unregister_netdevice_notifier(&dwmac_nss_netdev_nb);
 	dwmac_nss_gate_drop();
+	for (i = 0; i < NSS_DP_MAX_INTERFACES; i++) {
+		free_percpu(dwmac_nss_ports[i].pcpu_stats);
+		dwmac_nss_ports[i].pcpu_stats = NULL;
+	}
 }
 
 module_init(qca_dwmac_nss_init);

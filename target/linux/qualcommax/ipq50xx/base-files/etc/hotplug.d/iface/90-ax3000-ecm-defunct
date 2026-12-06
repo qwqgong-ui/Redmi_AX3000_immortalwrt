@@ -1,0 +1,17 @@
+#!/bin/sh
+
+case "$ACTION" in
+	ifdown|ifupdate) ;;
+	*) exit 0 ;;
+esac
+
+[ -w /proc/sys/net/ecm/defunct_by_iface ] || exit 0
+[ -n "$DEVICE" ] || exit 0
+
+case "$INTERFACE:$DEVICE" in
+	wan:*|wan6:*|wwan*:*|*:pppoe-*|*:eth0|*:eth0.*)
+		# Guard IFNAMSIZ-1 (15 chars) before flushing stale ECM NAT/PPPoE flows.
+		[ "${#DEVICE}" -le 15 ] || exit 0
+		printf '%s\n' "$DEVICE" > /proc/sys/net/ecm/defunct_by_iface 2>/dev/null || true
+		;;
+esac
