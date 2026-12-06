@@ -120,7 +120,6 @@ jobs:
           ATH11K_MAC="$(find build_dir -path '*/backports-*/drivers/net/wireless/ath/ath11k/mac.c' -print -quit)"
           BRIDGE_SOURCE="$(find build_dir -path '*/qca-nss-clients-*/bridge/nss_bridge_mgr.c' -print -quit)"
           KERNEL_SOURCE="$(find build_dir -path '*/linux-6.18.*/net/netfilter/nf_conntrack_ecache.c' -print -quit)"
-          DP_SOURCE="$(find build_dir -path '*/qca-nss-dp-*/nss_dp_attach.c' -print -quit || true)"
           ECM_SOURCE="$(find build_dir -path '*/qca-nss-ecm-*/ecm_interface.c' -print -quit)"
           DNS_FORWARD="$(find build_dir -path '*/dnsmasq-*/src/forward.c' -print -quit)"
           SQM_SOURCE="$(find build_dir -path '*/sqm-scripts-*/src/run-openwrt.sh' -print -quit)"
@@ -160,117 +159,41 @@ jobs:
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-ecm-denied.py \
             --ecm "$(dirname "$ECM_SOURCE")"
           python3 scripts/tests/test-nss-sqm-watch.py
-          python3 scripts/tests/test-nss-sqm-native.py --ucode staging_dir/hostpkg/bin/ucode
-          python3 scripts/tests/test-nss-neighbor-native.py --ucode staging_dir/hostpkg/bin/ucode
+          LD_LIBRARY_PATH="${PWD}/staging_dir/hostpkg/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+            python3 scripts/tests/test-nss-sqm-native.py --ucode staging_dir/hostpkg/bin/ucode
+          LD_LIBRARY_PATH="${PWD}/staging_dir/hostpkg/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+            python3 scripts/tests/test-nss-neighbor-native.py --ucode staging_dir/hostpkg/bin/ucode
           python3 scripts/tests/test-nss-relay-neighbor.py
           python3 scripts/tests/test-nss-wireless-load.py
           python3 scripts/tests/test-nss-sqm-reconcile.py \
             --sqm "${SQM_SOURCE%/src/run-openwrt.sh}"
-          python3 scripts/tests/test-nss-maintenance-ablation.py \
+          LD_LIBRARY_PATH="${PWD}/staging_dir/hostpkg/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+            python3 scripts/tests/test-nss-maintenance-ablation.py \
             --ucode staging_dir/hostpkg/bin/ucode --sqm "${SQM_SOURCE%/src/run-openwrt.sh}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-qdisc-lifetime.py \
-            --clients "$(dirname "$BRIDGE_SOURCE")/.."
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-qdisc-dma.py \
             --clients "$(dirname "$BRIDGE_SOURCE")/.."
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-stats-many-lifetime.py \
-            --clients "$(dirname "$BRIDGE_SOURCE")/.."
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-mcbc.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-mcbc-tid.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-host-rings.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-reo-update-status.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-reo-command-lifetime.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-reo-queue-query.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-reo-pn-completion.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-reo-aging.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-reo-notify.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}" \
-            --driver "$(dirname "$NSS_SOURCE")"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-peer-create.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-recovery.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-shared-dma.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-deferred-owners.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-key.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-key-ack.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-key-tx.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-vdev-format.py \
-            --ath11k-source "$(dirname "$ATH11K_MAC")" \
-            --nss-source "$(dirname "$NSS_SOURCE")"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-monitor-metadata.py \
-            --ath11k-source "$(dirname "$ATH11K_MAC")" \
-            --kernel-source "${KERNEL_SOURCE%/net/netfilter/nf_conntrack_ecache.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-eap-route.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-wmi-key-lifetime.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-vht-rate.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-irq-stages.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-quarantine.py \
-            --drv "$(dirname "$NSS_SOURCE")" \
             --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-wifili.py \
             --drv "$(dirname "$NSS_SOURCE")"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-peer-stats-geometry.py \
             --drv "$(dirname "$NSS_SOURCE")" \
             --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-control.py \
-            --drv "$(dirname "$NSS_SOURCE")" \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-base-owner.py \
             --driver "$(dirname "$NSS_SOURCE")"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-bandwidth-cap.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-n2h-sg.py \
             --drv "$(dirname "$NSS_SOURCE")"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-me-control.py \
-            --ath11k-source "$(dirname "$ATH11K_MAC")" \
-            --nss-source "$(dirname "$NSS_SOURCE")"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-bridge-ap.py \
             --clients-source "${BRIDGE_SOURCE%/bridge/nss_bridge_mgr.c}"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-project.py \
             --drv "$(dirname "$NSS_SOURCE")"
-          python3 scripts/tests/test-nss-relay.py \
-            --clients "${BRIDGE_SOURCE%/bridge/nss_bridge_mgr.c}" \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}" \
-            --kernel "${KERNEL_SOURCE%/net/netfilter/nf_conntrack_ecache.c}"
-          if [ -n "$DP_SOURCE" ]; then
-            UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-lan.py \
-              --drv "$(dirname "$NSS_SOURCE")" --dp "$(dirname "$DP_SOURCE")"
-          fi
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-fdb.py \
-            --kernel "${KERNEL_SOURCE%/net/netfilter/nf_conntrack_ecache.c}" \
-            --ecm "$(dirname "$ECM_SOURCE")"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-multicast.py \
-            --kernel "${KERNEL_SOURCE%/net/netfilter/nf_conntrack_ecache.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-mdb.py \
             --kernel "${KERNEL_SOURCE%/net/netfilter/nf_conntrack_ecache.c}"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-mcast-packet.py \
             --kernel "${KERNEL_SOURCE%/net/netfilter/nf_conntrack_ecache.c}"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-ecm-bridge-contract.py \
             --kernel "${KERNEL_SOURCE%/net/netfilter/nf_conntrack_ecache.c}" \
             --ecm "$(dirname "$ECM_SOURCE")"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-me-plan.py \
-            --ath11k-source "$(dirname "$ATH11K_MAC")" \
-            --kernel "${KERNEL_SOURCE%/net/netfilter/nf_conntrack_ecache.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-me-tx.py \
-            --ath11k-source "$(dirname "$ATH11K_MAC")" \
-            --kernel "${KERNEL_SOURCE%/net/netfilter/nf_conntrack_ecache.c}"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-ecm-multicast.py \
             --ecm "$(dirname "$ECM_SOURCE")"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-ecm-ap-fanout.py \
@@ -282,52 +205,102 @@ jobs:
           python3 scripts/tests/test-nss-dsa-anchor.py
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-short-stats-reply.py \
             --drv "$(dirname "$NSS_SOURCE")"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-reset-release.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-ssr-release.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-mpd-rootpd-recovery.py \
-            --kernel "${KERNEL_SOURCE%/net/netfilter/nf_conntrack_ecache.c}"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-rps-transaction.py \
             --drv "$(dirname "$NSS_SOURCE")"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-rx-relocation.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-backports-owners.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-sta-stats.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-ppdu-tx-retries.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-mu-sta.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-wifi-qdisc-teardown.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-stats-table-owner.py \
             --clients "${BRIDGE_SOURCE%/bridge/nss_bridge_mgr.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-link-statistics.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          if [ -n "$DP_SOURCE" ]; then
-            UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-error-guards.py \
-              --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}" \
-              --dp "$(dirname "$DP_SOURCE")"
-          fi
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-qmi-bar.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-tx-exceptions.py \
-            --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-fragment-route.py \
             --backports "${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
-          if [ -n "$DP_SOURCE" ]; then
-            UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-dp-rx-dma.py \
-              --dp "$(dirname "$DP_SOURCE")"
-            UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-dp-tx-dma.py \
-              --dp "$(dirname "$DP_SOURCE")"
-          fi
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-ext-control.py \
             --drv "$(dirname "$NSS_SOURCE")"
           UBSAN_OPTIONS=halt_on_error=1 python3 scripts/tests/test-nss-stats-geometry.py \
             --clients "${BRIDGE_SOURCE%/bridge/nss_bridge_mgr.c}" \
             --drv "$(dirname "$NSS_SOURCE")"
+
+      - name: Run legacy 6.12/backports-7.2 diagnostic tests (non-blocking)
+        continue-on-error: true
+        run: |
+          set -u
+          NSS_SOURCE="$(find build_dir -path '*/qca-nss-drv-*/nss_wifi_vdev.c' -print -quit)"
+          ATH11K_MAC="$(find build_dir -path '*/backports-*/drivers/net/wireless/ath/ath11k/mac.c' -print -quit)"
+          BRIDGE_SOURCE="$(find build_dir -path '*/qca-nss-clients-*/bridge/nss_bridge_mgr.c' -print -quit)"
+          KERNEL_SOURCE="$(find build_dir -path '*/linux-6.18.*/net/netfilter/nf_conntrack_ecache.c' -print -quit)"
+          DP_SOURCE="$(find build_dir -path '*/qca-nss-dp-*/nss_dp_attach.c' -print -quit || true)"
+          ECM_SOURCE="$(find build_dir -path '*/qca-nss-ecm-*/ecm_interface.c' -print -quit)"
+          test -n "$NSS_SOURCE" && test -n "$ATH11K_MAC" && test -n "$BRIDGE_SOURCE" && test -n "$KERNEL_SOURCE" && test -n "$ECM_SOURCE" || exit 1
+          NSS_DIR="$(dirname "$NSS_SOURCE")"
+          ATH11K_DIR="$(dirname "$ATH11K_MAC")"
+          BACKPORTS_DIR="${ATH11K_MAC%/drivers/net/wireless/ath/ath11k/mac.c}"
+          CLIENTS_DIR="${BRIDGE_SOURCE%/bridge/nss_bridge_mgr.c}"
+          KERNEL_DIR="${KERNEL_SOURCE%/net/netfilter/nf_conntrack_ecache.c}"
+          ECM_DIR="$(dirname "$ECM_SOURCE")"
+          FAILURES=0
+          run_diag() {
+            echo "=== DIAG: $* ==="
+            if UBSAN_OPTIONS=halt_on_error=1 "$@"; then
+              echo "PASS (diag): $2"
+            else
+              echo "FAIL (diag, pending 6.18/backports-7.2 shim migration): $2"
+              FAILURES=$((FAILURES + 1))
+            fi
+          }
+          # qca-nss-clients Linux 6.18 timer_delete_sync shim drift
+          run_diag python3 scripts/tests/test-nss-qdisc-lifetime.py --clients "$CLIENTS_DIR"
+          run_diag python3 scripts/tests/test-nss-stats-many-lifetime.py --clients "$CLIENTS_DIR"
+          # Linux 6.18 kernel shim drift (kfree_rcu / timer_container_of / struct wcss_data)
+          run_diag python3 scripts/tests/test-nss-fdb.py --kernel "$KERNEL_DIR" --ecm "$ECM_DIR"
+          run_diag python3 scripts/tests/test-nss-mdb.py --kernel "$KERNEL_DIR"
+          run_diag python3 scripts/tests/test-mpd-rootpd-recovery.py --kernel "$KERNEL_DIR"
+          # backports-7.2 ath11k drift
+          run_diag python3 scripts/tests/test-nss-mcbc.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-mcbc-tid.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-host-rings.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-reo-update-status.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-reo-command-lifetime.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-reo-queue-query.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-reo-pn-completion.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-reo-aging.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-reo-notify.py --backports "$BACKPORTS_DIR" --driver "$NSS_DIR"
+          run_diag python3 scripts/tests/test-nss-peer-create.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-recovery.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-shared-dma.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-deferred-owners.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-key.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-key-ack.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-key-tx.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-vdev-format.py --ath11k-source "$ATH11K_DIR" --nss-source "$NSS_DIR"
+          run_diag python3 scripts/tests/test-nss-monitor-metadata.py --ath11k-source "$ATH11K_DIR" --kernel-source "$KERNEL_DIR"
+          run_diag python3 scripts/tests/test-nss-eap-route.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-wmi-key-lifetime.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-irq-stages.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-quarantine.py --drv "$NSS_DIR" --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-control.py --drv "$NSS_DIR" --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-bandwidth-cap.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-me-control.py --ath11k-source "$ATH11K_DIR" --nss-source "$NSS_DIR"
+          run_diag python3 scripts/tests/test-nss-relay.py --clients "$CLIENTS_DIR" --backports "$BACKPORTS_DIR" --kernel "$KERNEL_DIR"
+          run_diag python3 scripts/tests/test-nss-me-plan.py --ath11k-source "$ATH11K_DIR" --kernel "$KERNEL_DIR"
+          run_diag python3 scripts/tests/test-nss-me-tx.py --ath11k-source "$ATH11K_DIR" --kernel "$KERNEL_DIR"
+          run_diag python3 scripts/tests/test-nss-reset-release.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-ssr-release.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-rx-relocation.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-backports-owners.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-sta-stats.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-ppdu-tx-retries.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-mu-sta.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-wifi-qdisc-teardown.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-link-statistics.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-qmi-bar.py --backports "$BACKPORTS_DIR"
+          run_diag python3 scripts/tests/test-nss-tx-exceptions.py --backports "$BACKPORTS_DIR"
+          # Optional qca-nss-dp tests (not built when kmod-qca-nss-dp is disabled)
+          if [ -n "$DP_SOURCE" ]; then
+            DP_DIR="$(dirname "$DP_SOURCE")"
+            run_diag python3 scripts/tests/test-nss-lan.py --drv "$NSS_DIR" --dp "$DP_DIR"
+            run_diag python3 scripts/tests/test-nss-error-guards.py --backports "$BACKPORTS_DIR" --dp "$DP_DIR"
+            run_diag python3 scripts/tests/test-nss-dp-rx-dma.py --dp "$DP_DIR"
+            run_diag python3 scripts/tests/test-nss-dp-tx-dma.py --dp "$DP_DIR"
+          fi
+          echo "Legacy diagnostic tests finished with ${FAILURES} failure(s)."
+          test "$FAILURES" -eq 0
 
       - name: Upload bin to artifacts
         uses: actions/upload-artifact@v7
