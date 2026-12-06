@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import tempfile
+import textwrap
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,7 +59,8 @@ def test_profile_and_kconfig_merge():
     assert "CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=64" in profile
     assert "# CONFIG_KERNEL_KALLSYMS is not set" in profile
     assert "# CONFIG_KERNEL_DEVMEM is not set" in profile
-    assert "CONFIG_NSS_DRV_LSO_RX_ENABLE=y" in profile
+    assert "# CONFIG_NSS_DRV_LSO_RX_ENABLE is not set" in profile
+    assert "CONFIG_NSS_DRV_LSO_RX_ENABLE=y" not in profile
     assert "# CONFIG_NSS_DRV_MIRROR_ENABLE is not set" in profile
     assert "# CONFIG_PACKAGE_kmod-qca-nss-drv-mirror is not set" in profile
     assert "CONFIG_PACKAGE_tc-tiny=y" in profile
@@ -71,15 +73,19 @@ def test_profile_and_kconfig_merge():
     assert "# CONFIG_PACKAGE_apk-openssl is not set" in profile
     assert "CONFIG_PACKAGE_libustream-mbedtls=y" in profile
     assert "# CONFIG_PACKAGE_libustream-openssl is not set" in profile
+    assert "CONFIG_PACKAGE_luci-lib-nixio_notls=y" in profile
+    assert "# CONFIG_PACKAGE_luci-lib-nixio_openssl is not set" in profile
     assert "CONFIG_PACKAGE_luci-ssl=y" in profile
+    assert "CONFIG_PACKAGE_dnsmasq_full_dhcpv6=y" in profile
     assert "# CONFIG_PACKAGE_dnsmasq_full_dnssec is not set" in profile
     assert "CONFIG_PACKAGE_dnsmasq_full_nftset=y" in profile
     assert "CONFIG_USE_GC_SECTIONS=y" in profile
-    assert "CONFIG_USE_LTO=y" in profile
+    assert "CONFIG_USE_LTO=y" not in profile
     assert 'CONFIG_TARGET_OPTIMIZATION="-Os -pipe -mcpu=cortex-a53+crc"' in profile
     assert 'CONFIG_KERNEL_CFLAGS="-mtune=cortex-a53"' in profile
     assert "CONFIG_DROPBEAR_DEFAULT_RECV_WINDOW=65536" in profile
-    assert "# CONFIG_PACKAGE_urngd is not set" in profile
+    assert "# CONFIG_PACKAGE_urngd is not set" not in profile
+    assert "# CONFIG_DROPBEAR_REEXEC is not set" not in profile
     assert "# CONFIG_PACKAGE_cpufreq is not set" in profile
 
     # 1. Run OpenWrt's actual scripts/config/conf (--olddefconfig) against Config-kernel.in + zram config.
@@ -206,14 +212,14 @@ def test_profile_and_kconfig_merge():
         "# CONFIG_ARM64_PTR_AUTH_KERNEL is not set",
         "# CONFIG_ARM64_SVE is not set",
         "# CONFIG_ARM64_SW_TTBR0_PAN is not set",
-        "# CONFIG_BLK_DEV_LOOP is not set",
+        "CONFIG_BLK_DEV_LOOP=y",
         "# CONFIG_UNMAP_KERNEL_AT_EL0 is not set",
         "# CONFIG_COREDUMP is not set",
         "# CONFIG_DEVMEM is not set",
         "# CONFIG_JFFS2_FS is not set",
         "# CONFIG_KALLSYMS is not set",
         "# CONFIG_MTD_CFI is not set",
-        "# CONFIG_NET_DSA_QCA8K_LEDS_SUPPORT is not set",
+        "CONFIG_NET_DSA_QCA8K_LEDS_SUPPORT=y",
         "# CONFIG_PINCTRL_SINGLE is not set",
         "# CONFIG_PPS is not set",
         "# CONFIG_PTP_1588_CLOCK is not set",
@@ -296,16 +302,32 @@ def test_profile_and_kconfig_merge():
     }
     missing = expected_present - lines
     assert not missing, f"Unexpected ipq50xx merged kconfig lines missing: {sorted(missing)}"
+    assert "# CONFIG_BLK_DEV_LOOP is not set" not in lines
+
+    ipq50xx_kcfg = (ROOT / "target/linux/qualcommax/ipq50xx/config-default").read_text()
+    assert "CONFIG_NET_DSA_QCA8K_LEDS_SUPPORT=y" in ipq50xx_kcfg.splitlines()
+    assert "# CONFIG_BLK_DEV_LOOP is not set" not in ipq50xx_kcfg
+
+    ipq50xx_mk = (ROOT / "target/linux/qualcommax/image/ipq50xx.mk").read_text()
+    dev_start = ipq50xx_mk.index("define Device/redmi_ax3000\n")
+    dev_block = ipq50xx_mk[dev_start:ipq50xx_mk.index("endef", dev_start)]
+    dev_tokens = set(dev_block.split())
+    assert {"apk-mbedtls", "-apk-openssl", "-cpufreq"} <= dev_tokens, dev_block
+    assert "-urngd" not in dev_tokens, dev_block
 
     dts = (ROOT / "target/linux/qualcommax/dts/ipq5000-ax3000.dts").read_text()
     assert re.search(r'bootargs-append\s*=\s*"[^"]*\bslub_max_order=1\b[^"]*"', dts), (
         "slub_max_order=1 missing from ipq5000-ax3000.dts bootargs-append"
     )
-    assert re.search(r'bootargs-append\s*=\s*"[^"]*\bswiotlb=64\b[^"]*"', dts), (
-        "swiotlb=64 missing from ipq5000-ax3000.dts bootargs-append"
-    )
+    assert "swiotlb=64" not in dts, "Zero-benefit swiotlb=64 must not be present in ipq5000-ax3000.dts"
     assert dts.count("eee-broken-1000t;") >= 2, "eee-broken-1000t missing on ge_phy / qca8337_4"
-    print("PASS profile/kconfig/DTS: real conf --olddefconfig + kernel-defaults merge (no ARM64_SW_TTBR0_PAN/KALLSYMS/DEVMEM/DEV_COREDUMP/CGROUPS/OpenSSL, mbedTLS unified, swiotlb=64, eee-broken-1000t)")
+    wan_port_m = re.search(r"ethernet-port@4\s*\{([^}]*)\}", dts, re.S)
+    assert wan_port_m, "ethernet-port@4 missing from ipq5000-ax3000.dts"
+    wan_port = wan_port_m.group(1)
+    assert 'label = "wan";' in wan_port, wan_port
+    assert "nvmem-cells = <&hw_mac_addr 0>;" in wan_port, wan_port
+    assert 'nvmem-cell-names = "mac-address";' in wan_port, wan_port
+    print("PASS profile/kconfig/DTS: real conf --olddefconfig + kernel-defaults merge (no ARM64_SW_TTBR0_PAN/KALLSYMS/DEVMEM/DEV_COREDUMP/CGROUPS/OpenSSL, mbedTLS unified, ipq50xx sibling-safe, wan nvmem-cells, no swiotlb=64, eee-broken-1000t)")
 
 
 def test_ax3000_irq_affinity():
@@ -873,7 +895,6 @@ def test_sqm_and_module_trim():
         ("package/kernel/linux/modules/netsupport.mk", "KernelPackage/sched-core", "AutoLoad,70, $(SCHED_MODULES_CORE)"),
         ("package/kernel/linux/modules/netsupport.mk", "KernelPackage/ppp", "AutoProbe,ppp_async"),
         ("package/kernel/linux/modules/netsupport.mk", "KernelPackage/mppe", "AutoProbe,ppp_mppe"),
-        ("package/kernel/linux/modules/netdevices.mk", "KernelPackage/ifb", "AutoLoad,34,ifb"),
         ("package/kernel/linux/modules/netdevices.mk", "KernelPackage/macvlan", "AutoProbe,macvlan"),
         ("package/kernel/linux/modules/lib.mk", "KernelPackage/lib-crc-ccitt", "AutoProbe,crc-ccitt"),
     ):
@@ -887,6 +908,13 @@ def test_sqm_and_module_trim():
     ppp_start = netsup.index("define KernelPackage/ppp\n")
     ppp_block = netsup[ppp_start:netsup.index("endef", ppp_start)]
     assert "AUTOLOAD:=$(call AutoProbe,ppp_generic)" in ppp_block
+
+    # KernelPackage/ifb must keep AutoLoad,34,ifb so MODPARAMS.ifb:=numifbs=0 applies.
+    netdevs = (ROOT / "package/kernel/linux/modules/netdevices.mk").read_text()
+    ifb_start = netdevs.index("define KernelPackage/ifb\n")
+    ifb_block = netdevs[ifb_start:netdevs.index("endef", ifb_start)]
+    assert "AUTOLOAD:=$(call AutoLoad,34,ifb)" in ifb_block
+    assert "MODPARAMS.ifb:=numifbs=0" in ifb_block
 
     # nft-core and nft-nat must filter idle on-demand expression modules while keeping core fw4 modules.
     nf_mk = (ROOT / "package/kernel/linux/modules/netfilter.mk").read_text()
@@ -1380,31 +1408,54 @@ def test_wired_dual_conduit_and_dataplane_fixes():
     assert "redmi,ax3000|" in net02_txt
     assert 'ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"' in net02_txt
 
+    nss_lan = ROOT / "package/network/services/nss-wifi/files/nss-lan.init"
+    subprocess.run(["sh", "-n", str(nss_lan)], check=True)
+    nss_lan_txt = nss_lan.read_text()
+    assert "fw_csum" not in nss_lan_txt, "nss-lan.init must not set fw_csum=1"
+    assert "ifmap_val='0:eth0,1:eth1'" in nss_lan_txt and "fw_mask_val=3" in nss_lan_txt
+
     dwmac_ipq = (ROOT / "target/linux/qualcommax/files/drivers/net/ethernet/stmicro/stmmac/dwmac-ipq5018.c").read_text()
-    assert "plat_dat->dma_tx_size = 128;" in dwmac_ipq
-    assert "plat_dat->dma_rx_size = 128;" in dwmac_ipq
+    assert "plat_dat->dma_tx_size = 256;" in dwmac_ipq
+    assert "plat_dat->dma_rx_size = 256;" in dwmac_ipq
 
     p958f = (ROOT / "target/linux/qualcommax/patches-6.18/0958f-net-stmmac-optimize-dp-owner-xmit-vlan-csum-and-ipq5018-rings.patch").read_text()
-    assert "VLAN_ETH_HLEN" in p958f
+    assert "stmmac_has_ip_ethertype" not in p958f, "0958f must not modify stmmac_has_ip_ethertype"
+    assert "VLAN_ETH_HLEN" not in p958f, "0958f must not widen stmmac_has_ip_ethertype to VLAN_ETH_HLEN"
+    assert "is_power_of_2(tx_size)" in p958f and "is_power_of_2(rx_size)" in p958f
+    assert "DMA_MIN_TX_SIZE" in p958f and "DMA_MAX_TX_SIZE" in p958f
+    assert "DMA_MIN_RX_SIZE" in p958f and "DMA_MAX_RX_SIZE" in p958f
     assert "dma_tx_size" in p958f and "dma_rx_size" in p958f
     assert "smp_load_acquire(&priv->dp_owner)" in p958f
 
     p959f = (ROOT / "target/linux/qualcommax/patches-6.18/0959f-net-dsa-qca8k-quiesce-all-cpu-ports-on-mtu-change.patch").read_text()
-    assert "dsa_switch_for_each_cpu_port(dp, ds)" in p959f
+    p959f_added = "\n".join(
+        l for l in p959f.splitlines() if l.startswith("+") and not l.startswith("+++")
+    )
+    assert "dsa_switch_for_each_cpu_port(dp, ds)" in p959f_added
+    assert "QCA8K_PORT_STATUS_TXMAC | QCA8K_PORT_STATUS_RXMAC" in p959f_added
+    assert "qca8k_port_set_status" not in p959f_added, "0959f must not call qca8k_port_set_status"
 
     p763 = (ROOT / "target/linux/generic/pending-6.18/763-net-dsa-qca8k-report-port-statistics-from-the-MIB.patch").read_text()
-    assert "QCA8K_MIB_STATS_MDIO_INTERVAL" in p763 and "(15 * HZ)" in p763
+    assert "#define QCA8K_MIB_STATS_INTERVAL\t\t\t(3 * HZ)" in p763
+    assert "schedule_delayed_work(&ms->work, QCA8K_MIB_STATS_INTERVAL);" in p763
+    assert "QCA8K_MIB_STATS_MDIO_INTERVAL" not in p763 and "(15 * HZ)" not in p763
 
     dwmac_nss = (ROOT / "package/kernel/qca-dwmac-nss/src/qca_dwmac_nss.c").read_text()
     assert "struct dwmac_nss_pcpu_stats" in dwmac_nss
     assert "alloc_percpu(struct dwmac_nss_pcpu_stats)" in dwmac_nss
     assert "free_percpu(dwmac_nss_ports[i].pcpu_stats);" in dwmac_nss
     assert "atomic64_inc(" not in dwmac_nss, "Cross-core atomic64_inc left on hotpath in qca_dwmac_nss.c"
+    assert dwmac_nss.count("u64_stats_update_begin_irqsave(&stats->syncp)") >= 2
+    assert dwmac_nss.count("u64_stats_update_end_irqrestore(&stats->syncp, flags)") >= 2
+    assert "u64_stats_update_begin(&stats->syncp)" not in dwmac_nss
+    assert "u64_stats_update_end(&stats->syncp)" not in dwmac_nss
 
     dsa_nss = (ROOT / "package/kernel/qca-dsa-nss/src/qca_dsa_nss.c").read_text()
     assert "smp_load_acquire(&nodes[i].phase) == DSA_NSS_READY" in dsa_nss
     assert "smp_store_release(&n->phase, DSA_NSS_READY);" in dsa_nss
-    print("PASS wired dual-conduit & dataplane: 02_network, stmmac 0958f, qca8k 0959f/763, per-CPU dwmac-nss, RCU dsa-nss")
+    assert "synchronize_rcu();" in dsa_nss
+    assert "table_lock" not in dsa_nss, "Redundant table_lock must not remain in qca_dsa_nss.c"
+    print("PASS wired dual-conduit & dataplane: 02_network, nss-lan (no fw_csum=1), stmmac 0958f (256/256 + pow2), qca8k 0959f (TXMAC|RXMAC)/763 (3*HZ), irqsave dwmac-nss, RCU dsa-nss")
 
 
 def test_ecm_trim_and_lazy_diag_ring():
@@ -1469,10 +1520,15 @@ def test_idle_watchdogs_on_demand():
             spawned = calls.exists() and "open" in calls.read_text()
             assert spawned == expect_spawn, (has_sta, spawned, expect_spawn)
 
-    # 2. nss-sqm.init: only spawn ucode daemon when at least one sqm queue has enabled=1.
+    # 2. nss-sqm.init: only spawn ucode daemon when at least one sqm queue has enabled=1,
+    #    and reload_service must use HUP when running or start otherwise (never stop/restart).
     sqm_init = ROOT / "package/network/services/sqm-scripts-nss/files/nss-sqm.init"
     subprocess.run(["sh", "-n", str(sqm_init)], check=True)
     raw_sqm = sqm_init.read_text()
+    reload_body = raw_sqm[raw_sqm.index("reload_service()"):]
+    assert "procd_send_signal nss-sqm '*' HUP" in reload_body, reload_body
+    assert "\n\t\tstart\n" in reload_body, reload_body
+    assert not re.search(r"\b(?:stop|restart)\b", reload_body), reload_body
     for sqm_en, expect_spawn in ((False, False), (True, True)):
         with tempfile.TemporaryDirectory(prefix="nss-sqm-ondemand-") as tmp:
             base = Path(tmp)
@@ -1490,7 +1546,31 @@ def test_idle_watchdogs_on_demand():
             assert res.returncode == 0 and res.stderr == "", (sqm_en, res.stderr)
             spawned = calls.exists() and "open" in calls.read_text()
             assert spawned == expect_spawn, (sqm_en, spawned, expect_spawn)
-    print("PASS idle ucode watchdogs: nss-neighbor & nss-sqm skip spawning when STA/SQM unused")
+    for sqm_en, running, expected_action in (
+        (True, True, ["signal:nss-sqm * HUP"]),
+        (True, False, ["start"]),
+        (False, True, ["start"]),
+        (False, False, ["start"]),
+    ):
+        with tempfile.TemporaryDirectory(prefix="nss-sqm-reload-") as tmp:
+            base = Path(tmp)
+            calls = base / "calls"
+            stub = (
+                f'config_load() {{ :; }}\n'
+                f'config_foreach() {{ "$1" eth1; }}\n'
+                f'config_get_bool() {{ eval "$1={int(sqm_en)}"; }}\n'
+                f'procd_running() {{ return {0 if running else 1}; }}\n'
+                f'procd_send_signal() {{ echo "signal:$*" >> "{calls}"; }}\n'
+                f'start() {{ echo start >> "{calls}"; }}\n'
+                f'stop() {{ echo stop >> "{calls}"; }}\n'
+                f'restart() {{ echo restart >> "{calls}"; }}\n'
+            )
+            script = raw_sqm.replace(". /lib/functions.sh", ":")
+            res = subprocess.run(["sh"], input=stub + script + "\nreload_service\n", text=True, capture_output=True)
+            assert res.returncode == 0 and res.stderr == "", (sqm_en, running, res.stderr)
+            actions = calls.read_text().splitlines() if calls.exists() else []
+            assert actions == expected_action, (sqm_en, running, actions, expected_action)
+    print("PASS idle ucode watchdogs: nss-neighbor & nss-sqm on-demand spawn and HUP/start reload (no stop/restart)")
 
 
 def test_ath11k_mac80211_hostapd_fixes():
@@ -1502,6 +1582,8 @@ def test_ath11k_mac80211_hostapd_fixes():
     eapol_fn = p199[idx_eapol:p199.index("\n+}\n", idx_eapol)]
     assert eapol_fn.index("ETH_P_PAE") < eapol_fn.index("skb_ensure_writable("), "EAPOL must check ETH_P_PAE before skb_ensure_writable"
     assert "+	u64 tx_bytes;" in p199 and "+	u64 rx_bytes;" in p199
+    assert "BIT_ULL(NL80211_STA_INFO_TX_BYTES64)" in p199
+    assert "BIT_ULL(NL80211_STA_INFO_RX_BYTES64)" in p199
 
     p921 = (ROOT / "package/kernel/mac80211/patches/nss/ath11k/999-921-ath11k-nss-expose-wifili-peer-stats-in-debugfs.patch").read_text()
     assert '"tx_bytes %llu\\n"' in p921 and '"rx_bytes %llu\\n"' in p921
@@ -1511,15 +1593,87 @@ def test_ath11k_mac80211_hostapd_fixes():
     assert "skb_pull(skb, ETH_HLEN);" in p207
     assert "if (unlikely(sdata->nssctx))" in p207
 
+    p9969 = (ROOT / "package/kernel/mac80211/patches/nss-extra/ath11k/999-9969-ath11k-nss-route-fragments-to-SW1.patch").read_text()
+    assert re.search(
+        r"ab->nss\.enabled\s*\?\s*HAL_HASH_ROUTING_RING_SW1\s*:\s*\n\+\s*HAL_HASH_ROUTING_RING_TCL",
+        p9969,
+    ), "999-9969 must route fragments to SW1 (NSS) or TCL (host fallback)"
+
     p9984 = (ROOT / "package/kernel/mac80211/patches/nss-extra/ath11k/999-9984-ath11k-ipq5018-4level-thermal-throttling.patch").read_text()
     assert "#define THERMAL_LEVELS  4" in p9984
     assert "case ATH11K_HW_IPQ5018_HW10:" in p9984
     assert "case ATH11K_HW_QCN6122_HW10:" in p9984
-    assert "ath11k_thermal_set_throttling(ar, 1);" in p9984
+    assert "+\tparam.enable = 1;" in p9984
+    for lvl in range(4):
+        assert f"max_t(u32, ATH11K_THERMAL_CONFIG_DCOFF{lvl}, throttle_state)" in p9984
+    wmi_idx = p9984.index("ath11k_wmi_send_thermal_mitigation_param_cmd(ar, &param);")
+    ret_idx = p9984.index("+\t\treturn ret;", wmi_idx)
+    state_idx = p9984.index("+\tar->thermal.throttle_state = throttle_state;", wmi_idx)
+    assert ret_idx < state_idx, "WMI failure must return ret before updating ar->thermal.throttle_state"
+    assert "ath11k_thermal_set_throttling(ar, 1);" not in p9984
+    assert p9984.count("ath11k_thermal_set_throttling(ar, ar->thermal.throttle_state);") == 2
+    assert "ath11k_mac_op_reconfig_complete" in p9984
+    reconfig_hunk = p9984[p9984.index("ath11k_reg_set_cc(ar);"):]
+    assert "ath11k_thermal_set_throttling(ar, ar->thermal.throttle_state);" in reconfig_hunk
+    assert "ab->is_reset" in reconfig_hunk
 
     assert "\nCONFIG_WNM=y\n" in (ROOT / "package/network/services/hostapd/files/hostapd-basic.config").read_text()
     assert "\nCONFIG_WNM=y\n" in (ROOT / "package/network/services/hostapd/files/wpa_supplicant-basic.config").read_text()
-    print("PASS ath11k/mac80211/hostapd: no dup branch, EAPOL fast-check, u64 peer stats, 207 RX batching/pull/free, 4-level thermal throttle, WNM")
+    print("PASS ath11k/mac80211/hostapd: no dup branch, EAPOL fast-check, u64/BYTES64 peer stats, 999-9969 SW1/TCL, 207 RX batching, 999-9984 4-level thermal+SSR, WNM")
+
+
+def test_ci_workflow_gates():
+    ci_path = ROOT / ".github/workflows/ci.yml"
+    ci_text = ci_path.read_text()
+
+    main_hdr = "      - name: Test NSS Wi-Fi, relay and DNS control paths\n"
+    diag_hdr = "      - name: Run legacy 6.12/backports-7.2 diagnostic tests (non-blocking)\n"
+    upload_hdr = "      - name: Upload bin to artifacts\n"
+    assert main_hdr in ci_text and diag_hdr in ci_text and upload_hdr in ci_text
+
+    main_step = ci_text[ci_text.index(main_hdr):ci_text.index(diag_hdr)]
+    diag_step = ci_text[ci_text.index(diag_hdr):ci_text.index(upload_hdr)]
+
+    assert "continue-on-error: true" not in main_step, "Main CI test gate must remain blocking"
+    assert "continue-on-error: true" in diag_step, "Legacy diagnostic step must have continue-on-error: true"
+    assert 'sh -n "$script"' in main_step
+    assert 'if [ -n "$DP_SOURCE" ]; then' in diag_step
+    for ucode_test in (
+        "test-nss-sqm-native.py",
+        "test-nss-neighbor-native.py",
+        "test-nss-maintenance-ablation.py",
+    ):
+        assert re.search(
+            rf'LD_LIBRARY_PATH="\$\{{PWD\}}/staging_dir/hostpkg/lib[^\n]*\\\n\s+python3 scripts/tests/{re.escape(ucode_test)}',
+            main_step,
+        ), f"Missing LD_LIBRARY_PATH wrapper for {ucode_test} in ci.yml"
+
+    for label, step in (("main", main_step), ("diag", diag_step)):
+        run_body = textwrap.dedent(step.split("run: |\n", 1)[1])
+        res = subprocess.run(["bash", "-n"], input=run_body, text=True, capture_output=True)
+        assert res.returncode == 0, (label, res.stderr)
+
+    main_tests = re.findall(r"scripts/tests/(test-[^\s'\"\\]+\.py)", main_step)
+    diag_tests = re.findall(r"scripts/tests/(test-[^\s'\"\\]+\.py)", diag_step)
+    assert len(main_tests) == len(set(main_tests)) == 39, (len(main_tests), len(set(main_tests)))
+    assert len(diag_tests) == len(set(diag_tests)) == 48, (len(diag_tests), len(set(diag_tests)))
+    assert set(main_tests).isdisjoint(set(diag_tests)), sorted(set(main_tests) & set(diag_tests))
+    assert "test-ax3000-perf-memory.py" in main_tests
+
+    ci_tests = set(main_tests) | set(diag_tests)
+    assert len(ci_tests) == 87
+    for name in sorted(ci_tests):
+        assert (ROOT / "scripts/tests" / name).exists(), f"CI references missing test script: {name}"
+
+    disk_tests = {p.name for p in (ROOT / "scripts/tests").glob("test-*.py")}
+    standalone_legacy = {
+        "test-nss-host-queue-stats.py",
+        "test-nss-peer-lifetime.py",
+        "test-nss-qos-direction.py",
+    }
+    missing_from_ci = sorted(disk_tests - standalone_legacy - ci_tests)
+    assert not missing_from_ci, f"Test scripts omitted from .github/workflows/ci.yml: {missing_from_ci}"
+    print("PASS .github/workflows/ci.yml: 39 blocking + 48 continue-on-error diagnostic tests (87 unique, zero omitted, bash -n OK)")
 
 
 if __name__ == "__main__":
@@ -1538,3 +1692,4 @@ if __name__ == "__main__":
     test_ecm_trim_and_lazy_diag_ring()
     test_idle_watchdogs_on_demand()
     test_ath11k_mac80211_hostapd_fixes()
+    test_ci_workflow_gates()
