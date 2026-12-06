@@ -1448,7 +1448,7 @@ index 0000000..932b822
 +	/* Add only ac-0 count as mgmt packets uses WME_AC_BE */
 +	sinfo->tx_bytes += stainfo->deflink.tx_stats.bytes[WME_AC_BE];
 +	sinfo->tx_bytes += peer->nss.nss_stats->tx_bytes;
-+	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BYTES);
++	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BYTES) | BIT_ULL(NL80211_STA_INFO_TX_BYTES64);
 +
 +	sinfo->tx_failed = stainfo->deflink.status_stats.retry_failed +
 +		peer->nss.nss_stats->tx_failed;
@@ -1464,7 +1464,7 @@ index 0000000..932b822
 +
 +	sinfo->rx_bytes = u64_stats_read(&stainfo->deflink.rx_stats.bytes) +
 +		peer->nss.nss_stats->rx_bytes;
-+	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_RX_BYTES);
++	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_RX_BYTES) | BIT_ULL(NL80211_STA_INFO_RX_BYTES64);
 +
 +	if (peer->nss.nss_stats->rxrate.legacy || peer->nss.nss_stats->rxrate.nss) {
 +		if (peer->nss.nss_stats->rxrate.legacy) {

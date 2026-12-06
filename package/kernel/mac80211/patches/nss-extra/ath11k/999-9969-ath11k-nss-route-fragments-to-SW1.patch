@@ -22,35 +22,39 @@ unserviced 64-descriptor dead-end firmware ring. When clients transmit
 asserting global REO hardware backpressure and permanently freezing the
 RX pipeline in both NSS offload and host fallback modes.
 
-Fix this unconditionally by:
+Fix this for both modes by:
 1. Setting .hal_reo1_misc_ctl = 0x000005d8 in ipq5018_regs and qcn6122_regs.
-2. In ath11k_hw_ipq5018_reo_setup(), programming HAL_REO1_MISC_CTL with
-   HAL_HASH_ROUTING_RING_SW1 (1) before the if (ab->nss.enabled) branch,
-   covering both NSS offload and host fallback paths.
+2. In ath11k_hw_ipq5018_reo_setup(), programming HAL_REO1_MISC_CTL before
+   the if (ab->nss.enabled) branch with HAL_HASH_ROUTING_RING_SW1 (1) in
+   NSS offload mode and HAL_HASH_ROUTING_RING_TCL (0, i.e.
+   dp->reo_except_ring for host defrag) in host fallback mode, preventing
+   both the REO2FW (6) reset-default deadlock and host fragment drops.
 
 Signed-off-by: Tribhoon <amoapo0@gmail.com>
 ---
 --- a/drivers/net/wireless/ath/ath11k/hw.c
 +++ b/drivers/net/wireless/ath/ath11k/hw.c
-@@ -1072,6 +1072,17 @@
+@@ -1088,6 +1088,19 @@
  			   HAL_DEFAULT_REO_TIMEOUT_USEC);
  	ath11k_hif_write32(ab, reo_base + HAL_REO1_AGING_THRESH_IX_3(ab),
  			   HAL_DEFAULT_REO_TIMEOUT_USEC);
 +
 +	/* On IPQ5018/QCN6122, fragment destination is controlled by
 +	 * HAL_REO1_MISC_CTL rather than HAL_REO1_GEN_ENABLE. Route fragments
-+	 * to REO2SW1 unconditionally (both NSS offload and host fallback modes)
-+	 * so they never pile up in the unserviced REO2FW ring.
++	 * to REO2SW1 (1) in NSS offload mode and to REO2TCL (0, i.e.
++	 * dp->reo_except_ring for host defrag) in host fallback mode so they
++	 * never pile up in the unserviced REO2FW (6) reset-default ring.
 +	 */
 +	val = ath11k_hif_read32(ab, reo_base + HAL_REO1_MISC_CTL(ab));
 +	val &= ~HAL_REO1_MISC_CTL_FRAGMENT_DST_RING;
 +	val |= FIELD_PREP(HAL_REO1_MISC_CTL_FRAGMENT_DST_RING,
-+			  HAL_HASH_ROUTING_RING_SW1);
++			  ab->nss.enabled ? HAL_HASH_ROUTING_RING_SW1 :
++					    HAL_HASH_ROUTING_RING_TCL);
 +	ath11k_hif_write32(ab, reo_base + HAL_REO1_MISC_CTL(ab), val);
  
  	/* In NSS offload mode every peer is routed to REO2SW1 with hashing
  	 * off, so the buckets only see frames without a peer route. Left at
-@@ -3219,6 +3230,9 @@
+@@ -3245,6 +3258,9 @@
  	/* WBM2SW release address */
  	.hal_wbm0_release_ring_base_lsb = 0x00000924,
  	.hal_wbm1_release_ring_base_lsb = 0x0000097c,
@@ -60,7 +64,7 @@ Signed-off-by: Tribhoon <amoapo0@gmail.com>
  };
  
  const struct ath11k_hw_hal_params ath11k_hw_hal_params_ipq5018 = {
-@@ -3300,6 +3314,9 @@
+@@ -3326,6 +3342,9 @@
  	/* WBM2SW release address */
  	.hal_wbm0_release_ring_base_lsb = 0x00000924,
  	.hal_wbm1_release_ring_base_lsb = 0x0000097c,

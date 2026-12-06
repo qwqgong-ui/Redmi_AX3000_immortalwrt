@@ -37,6 +37,7 @@ typedef uint8_t u8;typedef uint32_t u32;
 #define HAL_REO1_DEST_RING_CTRL_IX_1 0x8
 #define HAL_REO1_DEST_RING_CTRL_IX_2 0xc
 #define HAL_REO1_DEST_RING_CTRL_IX_3 0x10
+#define HAL_HASH_ROUTING_RING_TCL 0
 #define HAL_HASH_ROUTING_RING_SW1 1
 #define HAL_HASH_ROUTING_RING_SW2 2
 #define HAL_HASH_ROUTING_RING_SW3 3
@@ -67,8 +68,8 @@ int main(void) {
   u32 general=registers[0],misc=registers[0x5d8/4];
   ath11k_hw_ipq5018_reo_setup(&ab);
   assert(registers[0]==((general&~GENMASK(25,23))|((enabled?7U:0U)<<23)|BIT(2)|BIT(3)));
-  /* Fragment destination ring in HAL_REO1_MISC_CTL must route to REO2SW1 (1) in BOTH NSS and host modes. */
-  assert(registers[0x5d8/4]==((misc&~GENMASK(20,17))|(1U<<17)));
+  /* Fragment destination ring in HAL_REO1_MISC_CTL: SW1 (1) in NSS mode, TCL (0) in host fallback. */
+  assert(registers[0x5d8/4]==((misc&~GENMASK(20,17))|((enabled?1U:0U)<<17)));
   assert(writes[0x5d8/4]==1&&writes[0]==1);
   for(unsigned offset=0x564;offset<=0x570;offset+=4)
    assert(registers[offset/4]==HAL_DEFAULT_REO_TIMEOUT_USEC&&writes[offset/4]==1);
@@ -77,7 +78,7 @@ int main(void) {
    assert(registers[offset/4]==(enabled?0x11111111U:0x43214321U));
   }
  }
- puts("PASS actual IPQ5018/QCN6122 REO setup: unconditional MISC_CTL SW1 fragment routing, NSS SW1 map, host hash map, aging");
+ puts("PASS actual IPQ5018/QCN6122 REO setup: MISC_CTL SW1(NSS)/TCL(host) fragment routing, NSS SW1 map, host hash map, aging");
 }
 '''
 

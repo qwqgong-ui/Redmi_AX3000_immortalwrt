@@ -11,19 +11,25 @@ PA/SoC temperatures past safe limits without duty-cycle backoff.
 Restore the 4-level WMI thermal mitigation configuration (95/100/105/120 C
 with 0/50/90/100% duty-cycle backoff) for both ATH11K_HW_IPQ5018_HW10 and
 ATH11K_HW_QCN6122_HW10 (plus QCN9074 and generic defaults), and arm it
-at the end of ath11k_mac_op_start().
+at the end of ath11k_mac_op_start() and after SSR recovery in
+ath11k_mac_op_reconfig_complete().
+
+Preserve Linux thermal_cooling_device cur_state semantics: keep
+param.enable = 1 so cur_state = 0 leaves 4-level hardware overheat
+protection armed with a 0% manual floor, apply cur_state (0..100) as a
+duty-cycle floor across all four levels via max_t(u32, default_dcoff,
+throttle_state), and update ar->thermal.throttle_state only after the
+WMI command succeeds.
 
 ---
 --- a/drivers/net/wireless/ath/ath11k/thermal.c
 +++ b/drivers/net/wireless/ath/ath11k/thermal.c
-@@ -135,16 +135,70 @@
- 	if (ar->state != ATH11K_STATE_ON)
- 		return 0;
+@@ -137,22 +137,82 @@
  
-+	ar->thermal.throttle_state = throttle_state;
  	memset(&param, 0, sizeof(param));
  	param.pdev_id = ar->pdev->pdev_id;
- 	param.enable = throttle_state ? 1 : 0;
+-	param.enable = throttle_state ? 1 : 0;
++	param.enable = 1;
  	param.dc = ATH11K_THERMAL_DEFAULT_DUTY_CYCLE;
  	param.dc_per_event = 0xFFFFFFFF;
  
@@ -80,17 +86,33 @@ at the end of ath11k_mac_op_start().
 +		param.levelconf[3].tmphwm = ATH11K_THERMAL_TEMP3_HIGH_MARK;
 +		break;
 +	}
-+	param.levelconf[0].dcoffpercent = ATH11K_THERMAL_CONFIG_DCOFF0;
++	param.levelconf[0].dcoffpercent =
++		max_t(u32, ATH11K_THERMAL_CONFIG_DCOFF0, throttle_state);
 +	param.levelconf[0].priority = 7; /* all unicast frames */
-+	param.levelconf[1].dcoffpercent = ATH11K_THERMAL_CONFIG_DCOFF1;
++	param.levelconf[1].dcoffpercent =
++		max_t(u32, ATH11K_THERMAL_CONFIG_DCOFF1, throttle_state);
 +	param.levelconf[1].priority = 7; /* all unicast frames */
-+	param.levelconf[2].dcoffpercent = ATH11K_THERMAL_CONFIG_DCOFF2;
++	param.levelconf[2].dcoffpercent =
++		max_t(u32, ATH11K_THERMAL_CONFIG_DCOFF2, throttle_state);
 +	param.levelconf[2].priority = 7; /* all unicast frames */
-+	param.levelconf[3].dcoffpercent = ATH11K_THERMAL_CONFIG_DCOFF3;
++	param.levelconf[3].dcoffpercent =
++		max_t(u32, ATH11K_THERMAL_CONFIG_DCOFF3, throttle_state);
 +	param.levelconf[3].priority = 7; /* all unicast frames */
  
  	ret = ath11k_wmi_send_thermal_mitigation_param_cmd(ar, &param);
  	if (ret) {
+ 		ath11k_warn(ab, "failed to send thermal mitigation duty cycle %u ret %d\n",
+ 			    throttle_state, ret);
++		return ret;
+ 	}
+ 
+-	return ret;
++	ar->thermal.throttle_state = throttle_state;
++
++	return 0;
+ }
+ 
+ int ath11k_thermal_register(struct ath11k_base *ab)
 --- a/drivers/net/wireless/ath/ath11k/thermal.h
 +++ b/drivers/net/wireless/ath/ath11k/thermal.h
 @@ -7,8 +7,44 @@
@@ -209,8 +231,17 @@ at the end of ath11k_mac_op_start().
  		}
  	}
 +
-+	/* Enable 4-level firmware thermal throttling protection by default */
-+	ath11k_thermal_set_throttling(ar, 1);
++	/* Arm 4-level firmware thermal protection (floor = throttle_state) */
++	ath11k_thermal_set_throttling(ar, ar->thermal.throttle_state);
  
  	mutex_unlock(&ar->conf_mutex);
  
+@@ -9987,6 +9990,8 @@
+ 		if (ar->ab->hw_params.current_cc_support &&
+ 		    ar->alpha2[0] != 0 && ar->alpha2[1] != 0)
+ 			ath11k_reg_set_cc(ar);
++
++		ath11k_thermal_set_throttling(ar, ar->thermal.throttle_state);
+ 
+ 		if (ab->is_reset) {
+ 			recovery_count = atomic_inc_return(&ab->recovery_count);

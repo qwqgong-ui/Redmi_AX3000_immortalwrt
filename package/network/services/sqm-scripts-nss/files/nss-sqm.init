@@ -34,9 +34,9 @@ service_triggers() {
 }
 
 reload_service() {
-	if has_enabled_sqm_queue; then
-		restart
+	if has_enabled_sqm_queue && procd_running nss-sqm; then
+		procd_send_signal nss-sqm '*' HUP
 	else
-		stop
+		start
 	fi
 }
