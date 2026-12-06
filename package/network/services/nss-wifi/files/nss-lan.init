@@ -16,14 +16,9 @@ start() {
 	if [ -w /sys/kernel/debug/qca-dwmac-nss/fw_mask ] &&
 	   [ "$(cat /sys/kernel/debug/qca-dwmac-nss/fw_mask 2>/dev/null)" = "0x0" ]; then
 		local ifmap_val='1:eth1' fw_mask_val=2
-		# Under qca-8021q, IPQ5018 NSS firmware natively handles single-VLAN
-		# TX checksum and TSO offload (qca-dwmac-nss guards QinQ double tags).
-		if [ -w /sys/module/qca_dwmac_nss/parameters/fw_csum ]; then
-			printf '%s\n' 1 > /sys/module/qca_dwmac_nss/parameters/fw_csum || return 1
-		fi
 		# On dual-conduit IPQ5018 boards (e.g. Redmi AX3000: eth0/GMAC0=WAN,
 		# eth1/GMAC1=LAN), arm both phys_if 0 and 1 so wired WAN stays in the
-		# NSS fastpath and eth0's 2 MiB host RX page_pool is reclaimed too.
+		# NSS fastpath and eth0's host RX page_pool is reclaimed too.
 		if [ -d /sys/class/net/eth0 ] && [ -d /sys/class/net/eth1 ]; then
 			ifmap_val='0:eth0,1:eth1'
 			fw_mask_val=3

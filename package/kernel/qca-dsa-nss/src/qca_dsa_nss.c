@@ -53,7 +53,6 @@ struct dsa_nss_want {
 static struct dsa_nss_node nodes[DSA_NSS_MAX_NODES];
 static struct dsa_nss_conduit conduits[DSA_NSS_MAX_CONDUITS];
 static DEFINE_MUTEX(owner_lock);
-static DEFINE_SPINLOCK(table_lock);
 static struct delayed_work reconcile_work;
 static struct dentry *dentry;
 static bool enabled, initialised, stopping, pinned, ready;
@@ -322,7 +321,7 @@ static int node_create(struct dsa_nss_node *n, struct dsa_nss_want *w)
 		allocation_uncertain = true;
 		return -EIO;
 	}
-	n->phase = DSA_NSS_CONFIGURING;
+	WRITE_ONCE(n->phase, DSA_NSS_CONFIGURING);
 	n->dev = w->dev;
 	dev_hold(n->dev);
 	n->vid = w->vid;
@@ -344,9 +343,7 @@ static int node_create(struct dsa_nss_node *n, struct dsa_nss_want *w)
 	ret = nss_bridge_mgr_offload_port_join(n->dev);
 	if (ret)
 		return ret;
-	spin_lock_bh(&table_lock);
 	smp_store_release(&n->phase, DSA_NSS_READY);
-	spin_unlock_bh(&table_lock);
 	return 0;
 }
 
@@ -356,9 +353,8 @@ static int node_destroy(struct dsa_nss_node *n)
 
 	if (n->ifnum < 0)
 		return 0;
-	spin_lock_bh(&table_lock);
 	WRITE_ONCE(n->phase, DSA_NSS_REVOKING);
-	spin_unlock_bh(&table_lock);
+	synchronize_rcu();
 	if (n->published) {
 		ret = nss_bridge_mgr_offload_port_revoke(n->dev, n->ifnum);
 		if (ret)
@@ -378,11 +374,18 @@ static int node_destroy(struct dsa_nss_node *n)
 		goto unknown;
 	}
 	dev_put(n->dev);
-	memset(n, 0, sizeof(*n));
+	n->dev = NULL;
+	n->vid = 0;
+	n->phys_if = 0;
+	n->mtu = 0;
+	memset(n->mac, 0, sizeof(n->mac));
+	n->published = false;
+	WRITE_ONCE(n->handler, false);
+	WRITE_ONCE(n->phase, DSA_NSS_FREE);
 	n->ifnum = -1;
 	return 0;
 unknown:
-	n->phase = DSA_NSS_UNKNOWN;
+	WRITE_ONCE(n->phase, DSA_NSS_UNKNOWN);
 	return ret;
 }
 

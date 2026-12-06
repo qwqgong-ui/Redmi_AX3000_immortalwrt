@@ -180,8 +180,8 @@ static int ipq5018_gmac_probe(struct platform_device *pdev)
 	plat_dat->maxmtu = MAX_MTU;
 	plat_dat->rx_fifo_size = MAX_FRAME_SIZE;
 	plat_dat->tx_fifo_size = MAX_FRAME_SIZE;
-	plat_dat->dma_tx_size = 128;
-	plat_dat->dma_rx_size = 128;
+	plat_dat->dma_tx_size = 256;
+	plat_dat->dma_rx_size = 256;
 	plat_dat->get_interfaces = ipq5018_gmac_get_interfaces;
 	plat_dat->fix_mac_speed = ipq5018_gmac_fix_speed;
 	plat_dat->pcs_init = ipq5018_gmac_pcs_init;

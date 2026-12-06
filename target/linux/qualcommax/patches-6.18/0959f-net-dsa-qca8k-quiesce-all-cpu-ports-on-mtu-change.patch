@@ -1,34 +1,62 @@
 From: Redmi AX3000 NSS Optimization <ax3000@local>
-Subject: [PATCH] net: dsa: qca8k: quiesce all active CPU ports on MTU change
+Subject: [PATCH] net: dsa: qca8k: quiesce active CPU ports without touching LINK_AUTO on MTU change
 
 qca8k_port_change_mtu() hardcoded BIT(0) and BIT(6) when temporarily
 disabling CPU ports around QCA8K_MAX_FRAME_SIZE writes, overlooking CPU
 port 5 on dual-conduit QCA8337 boards such as Redmi AX3000 (where GMAC0
-is wired to switch port 5). Iterate dsa_switch_for_each_cpu_port() so
-every enabled CPU port is safely quiesced and re-enabled.
+is wired to switch port 5). However, calling qca8k_port_set_status() on
+ports 1..5 also sets QCA8K_PORT_STATUS_LINK_AUTO (overwriting phylink's
+forced speed/duplex/flow-control settings) and priv->port_enabled_map is
+not cleared on link-down, which would wake link-down CPU ports.
+
+Iterate dsa_switch_for_each_cpu_port(), read QCA8K_REG_PORT_STATUS() for
+each CPU port, and clear/restore only QCA8K_PORT_STATUS_TXMAC and
+QCA8K_PORT_STATUS_RXMAC on CPU ports that currently have them enabled.
 
 --- a/drivers/net/dsa/qca/qca8k-common.c
 +++ b/drivers/net/dsa/qca/qca8k-common.c
-@@ -919,6 +919,7 @@ void qca8k_port_disable(struct dsa_switc
+@@ -918,6 +918,9 @@ void qca8k_port_disable(struct dsa_switc
  int qca8k_port_change_mtu(struct dsa_switch *ds, int port, int new_mtu)
  {
  	struct qca8k_priv *priv = ds->priv;
++	const u32 mac_mask = QCA8K_PORT_STATUS_TXMAC | QCA8K_PORT_STATUS_RXMAC;
++	u32 saved_status[QCA8K_NUM_PORTS] = { };
 +	struct dsa_port *dp;
  	int ret;
  
  	/* We have only have a general MTU setting.
-@@ -934,21 +935,19 @@ int qca8k_port_change_mtu(struct dsa_swi
- 	 * Turn off both cpu ports before applying the new value to prevent
- 	 * this.
+@@ -931,24 +934,41 @@ int qca8k_port_change_mtu(struct dsa_swi
+ 
+ 	/* To change the MAX_FRAME_SIZE the cpu ports must be off or
+ 	 * the switch panics.
+-	 * Turn off both cpu ports before applying the new value to prevent
+-	 * this.
++	 * Quiesce only the TXMAC/RXMAC bits of active CPU ports without
++	 * modifying LINK_AUTO or waking link-down ports.
  	 */
 -	if (priv->port_enabled_map & BIT(0))
 -		qca8k_port_set_status(priv, 0, 0);
--
++	dsa_switch_for_each_cpu_port(dp, ds) {
++		u32 status;
+ 
 -	if (priv->port_enabled_map & BIT(6))
 -		qca8k_port_set_status(priv, 6, 0);
-+	dsa_switch_for_each_cpu_port(dp, ds) {
-+		if (priv->port_enabled_map & BIT(dp->index))
-+			qca8k_port_set_status(priv, dp->index, 0);
++		ret = qca8k_read(priv, QCA8K_REG_PORT_STATUS(dp->index),
++				 &status);
++		if (ret)
++			goto out;
++
++		status &= mac_mask;
++		if (!status)
++			continue;
++
++		ret = regmap_clear_bits(priv->regmap,
++					QCA8K_REG_PORT_STATUS(dp->index),
++					status);
++		if (ret)
++			goto out;
++
++		saved_status[dp->index] = status;
 +	}
  
  	/* Include L2 header / FCS length */
@@ -40,9 +68,12 @@ every enabled CPU port is safely quiesced and re-enabled.
 -
 -	if (priv->port_enabled_map & BIT(6))
 -		qca8k_port_set_status(priv, 6, 1);
++out:
 +	dsa_switch_for_each_cpu_port(dp, ds) {
-+		if (priv->port_enabled_map & BIT(dp->index))
-+			qca8k_port_set_status(priv, dp->index, 1);
++		if (saved_status[dp->index])
++			regmap_set_bits(priv->regmap,
++					QCA8K_REG_PORT_STATUS(dp->index),
++					saved_status[dp->index]);
 +	}
  
  	return ret;

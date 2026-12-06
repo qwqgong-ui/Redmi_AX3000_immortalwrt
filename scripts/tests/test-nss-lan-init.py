@@ -87,12 +87,11 @@ printf() {{
         lines = calls.read_text().splitlines() if calls.exists() else []
         observed = (result.returncode, lines.count('write'), lines.count('sleep'))
         assert observed == expected, (case, observed, expected, result.stderr)
+        assert (sys / 'module/qca_dwmac_nss/parameters/fw_csum').read_text().strip() == '0'
         if case == 'success-dual-conduit':
-            assert (sys / 'module/qca_dwmac_nss/parameters/fw_csum').read_text().strip() == '1'
             assert (dwmac_dbg / 'ifmap').read_text().strip() == '0:eth0,1:eth1'
             assert (dwmac_dbg / 'fw_mask').read_text().strip() == '3'
         elif case == 'success-single-conduit':
-            assert (sys / 'module/qca_dwmac_nss/parameters/fw_csum').read_text().strip() == '1'
             assert (dwmac_dbg / 'ifmap').read_text().strip() == '1:eth1'
             assert (dwmac_dbg / 'fw_mask').read_text().strip() == '2'
         print('PASS NSS LAN startup: ' + case)

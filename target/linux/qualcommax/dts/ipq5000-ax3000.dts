@@ -27,7 +27,7 @@
 	};
 
 	chosen {
-		bootargs-append = " root=/dev/ubiblock0_1 rootwait coherent_pool=512K slub_max_order=1 swiotlb=64";
+		bootargs-append = " root=/dev/ubiblock0_1 rootwait coherent_pool=512K slub_max_order=1";
 		stdout-path = "serial0:115200n8";
 	};
 
@@ -388,6 +388,9 @@
 				reg = <4>;
 				label = "wan";
 				phy-handle = <&qca8337_3>;
+
+				nvmem-cells = <&hw_mac_addr 0>;
+				nvmem-cell-names = "mac-address";
 			};
 
 			ethernet-port@5 {

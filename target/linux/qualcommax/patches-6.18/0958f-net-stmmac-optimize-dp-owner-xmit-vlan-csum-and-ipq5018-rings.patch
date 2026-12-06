@@ -1,16 +1,13 @@
 From: Redmi AX3000 NSS Optimization <ax3000@local>
-Subject: [PATCH] net: stmmac: optimize dp_owner xmit fast-path, single-VLAN csum and platform ring defaults
+Subject: [PATCH] net: stmmac: optimize dp_owner xmit fast-path and validated platform ring defaults
 
 1. In stmmac_xmit(), check priv->dp_owner before touching skb_shinfo(skb)
    (nr_frags, gso_type) so claimed NSS conduits avoid an unnecessary cold
    tail-cacheline fetch on every host-to-NSS TX packet.
-2. In stmmac_has_ip_ethertype(), accept single-VLAN frames (depth <=
-   VLAN_ETH_HLEN) so host-mode stmmac under qca-8021q uses GMAC hardware
-   checksum offload instead of falling back to skb_checksum_help() on
-   every packet (double-tagged QinQ frames remain rejected at depth 22).
-3. Allow platform glue (dwmac-ipq5018) to specify default dma_tx_size and
-   dma_rx_size (e.g. 128 on 256 MiB IPQ5018) to shrink idle host ring and
-   coherent DMA pool memory while preserving ethtool -G overrides.
+2. Allow platform glue (dwmac-ipq5018) to specify default dma_tx_size and
+   dma_rx_size (validated as power-of-2 within [DMA_MIN_*_SIZE,
+   DMA_MAX_*_SIZE]) to reduce idle host ring and coherent DMA pool memory
+   while preserving ethtool -G overrides.
 
 --- a/include/linux/stmmac.h
 +++ b/include/linux/stmmac.h
@@ -25,28 +22,46 @@ Subject: [PATCH] net: stmmac: optimize dp_owner xmit fast-path, single-VLAN csum
  	u32 tx_queues_to_use;
 --- a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
 +++ b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
-@@ -4371,9 +4371,9 @@
+@@ -4370,10 +4370,34 @@
+ 	dma_conf->dma_tx_size = priv->dma_conf.dma_tx_size;
  	dma_conf->dma_rx_size = priv->dma_conf.dma_rx_size;
  
- 	if (!dma_conf->dma_tx_size)
+-	if (!dma_conf->dma_tx_size)
 -		dma_conf->dma_tx_size = DMA_DEFAULT_TX_SIZE;
-+		dma_conf->dma_tx_size = priv->plat->dma_tx_size ?: DMA_DEFAULT_TX_SIZE;
- 	if (!dma_conf->dma_rx_size)
+-	if (!dma_conf->dma_rx_size)
 -		dma_conf->dma_rx_size = DMA_DEFAULT_RX_SIZE;
-+		dma_conf->dma_rx_size = priv->plat->dma_rx_size ?: DMA_DEFAULT_RX_SIZE;
++	if (!dma_conf->dma_tx_size) {
++		unsigned int tx_size = priv->plat->dma_tx_size;
++
++		if (tx_size >= DMA_MIN_TX_SIZE && tx_size <= DMA_MAX_TX_SIZE &&
++		    is_power_of_2(tx_size)) {
++			dma_conf->dma_tx_size = tx_size;
++		} else {
++			if (tx_size)
++				netdev_warn_once(priv->dev,
++						 "Invalid platform dma_tx_size %u, using default %u\n",
++						 tx_size, DMA_DEFAULT_TX_SIZE);
++			dma_conf->dma_tx_size = DMA_DEFAULT_TX_SIZE;
++		}
++	}
++	if (!dma_conf->dma_rx_size) {
++		unsigned int rx_size = priv->plat->dma_rx_size;
++
++		if (rx_size >= DMA_MIN_RX_SIZE && rx_size <= DMA_MAX_RX_SIZE &&
++		    is_power_of_2(rx_size)) {
++			dma_conf->dma_rx_size = rx_size;
++		} else {
++			if (rx_size)
++				netdev_warn_once(priv->dev,
++						 "Invalid platform dma_rx_size %u, using default %u\n",
++						 rx_size, DMA_DEFAULT_RX_SIZE);
++			dma_conf->dma_rx_size = DMA_DEFAULT_RX_SIZE;
++		}
++	}
  
  	/* Earlier check for TBS */
  	for (chan = 0; chan < priv->plat->tx_queues_to_use; chan++) {
-@@ -5035,7 +5035,7 @@
- 	proto = __vlan_get_protocol(skb, eth_header_parse_protocol(skb),
- 				    &depth);
- 
--	return (depth <= ETH_HLEN) &&
-+	return (depth <= VLAN_ETH_HLEN) &&
- 		(proto == htons(ETH_P_IP) || proto == htons(ETH_P_IPV6));
- }
- 
-@@ -5051,16 +5051,16 @@
+@@ -5051,16 +5075,16 @@
  {
  	unsigned int first_entry, tx_packets, enh_desc;
  	struct stmmac_priv *priv = netdev_priv(dev);
@@ -68,7 +83,7 @@ Subject: [PATCH] net: stmmac: optimize dp_owner xmit fast-path, single-VLAN csum
  	bool has_vlan, set_ic;
  	int entry, first_tx;
  	dma_addr_t des;
-@@ -5070,6 +5070,11 @@
+@@ -5070,6 +5094,11 @@
  	owner = smp_load_acquire(&priv->dp_owner);
  	if (unlikely(owner))
  		return owner->xmit(skb, priv->dp_ctx);

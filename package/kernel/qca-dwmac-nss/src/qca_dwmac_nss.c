@@ -189,13 +189,14 @@ static netdev_tx_t dwmac_nss_fw_xmit(struct sk_buff *skb, void *ctx)
 	ret = port->dp_ops->xmit(port->dpc, skb);
 	if (likely(port->pcpu_stats)) {
 		struct dwmac_nss_pcpu_stats *stats = this_cpu_ptr(port->pcpu_stats);
+		unsigned long flags;
 
-		u64_stats_update_begin(&stats->syncp);
+		flags = u64_stats_update_begin_irqsave(&stats->syncp);
 		if (unlikely(ret == NETDEV_TX_BUSY))
 			u64_stats_inc(&stats->tx_busy);
 		else
 			u64_stats_inc(&stats->tx_redirect_pkts);
-		u64_stats_update_end(&stats->syncp);
+		u64_stats_update_end_irqrestore(&stats->syncp, flags);
 	}
 	return ret;
 }
@@ -932,10 +933,11 @@ void nss_dp_receive(struct net_device *netdev, struct sk_buff *skb,
 
 	if (likely(port->pcpu_stats)) {
 		struct dwmac_nss_pcpu_stats *stats = this_cpu_ptr(port->pcpu_stats);
+		unsigned long flags;
 
-		u64_stats_update_begin(&stats->syncp);
+		flags = u64_stats_update_begin_irqsave(&stats->syncp);
 		u64_stats_inc(&stats->rx_fw_pkts);
-		u64_stats_update_end(&stats->syncp);
+		u64_stats_update_end_irqrestore(&stats->syncp, flags);
 	}
 
 	/*

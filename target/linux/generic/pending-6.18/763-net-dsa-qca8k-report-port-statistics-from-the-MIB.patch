@@ -24,12 +24,11 @@ Signed-off-by: Stanislaw Pal <kuncy7@gmail.com>
 ---
 --- a/drivers/net/dsa/qca/qca8k.h
 +++ b/drivers/net/dsa/qca/qca8k.h
-@@ -31,6 +31,10 @@
+@@ -31,6 +31,9 @@
  
  #define QCA8K_QCA832X_MIB_COUNT				39
  #define QCA8K_QCA833X_MIB_COUNT				41
 +#define QCA8K_MIB_STATS_INTERVAL			(3 * HZ)
-+#define QCA8K_MIB_STATS_MDIO_INTERVAL			(15 * HZ)
 +/* qca8k_mib_autocast() request for every port at once */
 +#define QCA8K_MIB_ALL_PORTS				0xff
  
@@ -238,7 +237,7 @@ Signed-off-by: Stanislaw Pal <kuncy7@gmail.com>
  static u32 qca8k_get_phy_flags(struct dsa_switch *ds, int port)
  {
  	struct qca8k_priv *priv = ds->priv;
-@@ -2173,6 +2185,142 @@ static void qca8k_setup_hol_fixup(struct
+@@ -2173,6 +2185,141 @@ static void qca8k_setup_hol_fixup(struct
  			   mask);
  }
  
@@ -350,8 +349,7 @@ Signed-off-by: Stanislaw Pal <kuncy7@gmail.com>
 +		qca8k_mib_stats_update(priv, port);
 +	}
 +
-+	schedule_delayed_work(&ms->work, autocast ? QCA8K_MIB_STATS_INTERVAL :
-+						    QCA8K_MIB_STATS_MDIO_INTERVAL);
++	schedule_delayed_work(&ms->work, QCA8K_MIB_STATS_INTERVAL);
 +}
 +
 +static void qca8k_get_stats64(struct dsa_switch *ds, int port,
