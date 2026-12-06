@@ -2,23 +2,48 @@
 
 START=99
 
-IRQ_PATTERN='bam_dma|nss_empty_buf_sos|nss_empty_buf_queue|ce1|ce2|ce3|rxdma2host-destination-ring-mac1|ppdu-end-interrupts-mac1|DP_EXT_IRQ'
+# Q6 CE IRQs must ALWAYS remain on CPU0 (firmware asserts if spread off CPU0).
+CE_IRQ_PATTERN='ce0|ce1|ce2|ce3|ce5'
+# Keep BAM DMA and NSS empty-buffer refill IRQs on CPU0 alongside nss_queue0.
+CPU0_IRQ_PATTERN='bam_dma|nss_empty_buf_sos|nss_empty_buf_queue'
+# Move ath11k external data-path/PPDU/REO-status IRQs onto CPU1 so hard IRQs
+# stay local to their threaded NAPI kthreads instead of triggering CPU0->CPU1 IPI1s.
+CPU1_IRQ_PATTERN='rxdma2host-destination-ring-mac1|reo2host-status|ppdu-end-interrupts-mac1|rxdma2host-monitor-status-ring-mac1|DP_EXT_IRQ'
+
+cpu1_online() {
+	[ -d /sys/devices/system/cpu/cpu1 ] || return 1
+	if [ -r /sys/devices/system/cpu/cpu1/online ]; then
+		[ "$(cat /sys/devices/system/cpu/cpu1/online)" = "1" ] || return 1
+	fi
+	return 0
+}
 
 set_affinity() {
-	local mask="$1" irq
+	local mask="$1" pattern="$2" irq
 
-	for irq in $(awk -v pat="$IRQ_PATTERN" '$0 ~ pat { gsub(":", "", $1); print $1 }' /proc/interrupts); do
+	for irq in $(awk -v pat="$pattern" '$1 ~ /^[0-9]+:$/ && $NF ~ ("^(" pat ")$") { sub(/:$/, "", $1); print $1 }' /proc/interrupts); do
 		[ -w "/proc/irq/$irq/smp_affinity_list" ] && printf '%s\n' "$mask" > "/proc/irq/$irq/smp_affinity_list"
 	done
 }
 
 start() {
 	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || return 0
-	# Pin Wi-Fi/NSS helper IRQs to CPU0; preserve nss_queue0 (CPU0) and nss_queue1 (CPU1).
-	set_affinity 0
+	# Preserve nss_queue0 (CPU0) and nss_queue1 (CPU1) set by nss-wifi.
+	set_affinity 0 "$CE_IRQ_PATTERN"
+	set_affinity 0 "$CPU0_IRQ_PATTERN"
+	if cpu1_online; then
+		set_affinity 1 "$CPU1_IRQ_PATTERN"
+	else
+		set_affinity 0 "$CPU1_IRQ_PATTERN"
+	fi
 }
 
 stop() {
+	local mask="0"
 	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || return 0
-	set_affinity 0-1
+	cpu1_online && mask="0-1"
+	# Never spread Q6 CE IRQs off CPU0 even when stopping affinity overrides.
+	set_affinity 0 "$CE_IRQ_PATTERN"
+	set_affinity "$mask" "$CPU0_IRQ_PATTERN"
+	set_affinity "$mask" "$CPU1_IRQ_PATTERN"
 }

@@ -147,7 +147,7 @@ define KernelPackage/nf-log
   TITLE:=Netfilter Logging
   KCONFIG:=$(KCONFIG_NF_LOG)
   FILES:=$(foreach mod,$(NF_LOG-m),$(LINUX_DIR)/net/$(mod).ko)
-  AUTOLOAD:=$(call AutoProbe,$(notdir $(NF_LOG-m)))
+  # Loaded on demand by nft_log / xt_LOG via nf_log_syslog / nf-logger-* aliases.
 endef
 
 $(eval $(call KernelPackage,nf-log))
@@ -185,7 +185,7 @@ define KernelPackage/nf-flow
 	CONFIG_NF_FLOW_TABLE
   DEPENDS:=+kmod-nf-conntrack +kmod-nft-core
   FILES:= $(LINUX_DIR)/net/netfilter/nf_flow_table.ko
-  AUTOLOAD:=$(call AutoProbe,nf_flow_table)
+  # Loaded on demand as dependency of nf_flow_table_inet / nft_flow_offload.
 endef
 
 $(eval $(call KernelPackage,nf-flow))
@@ -1235,7 +1235,7 @@ define KernelPackage/nf-conntrack-netlink
   TITLE:=Connection tracking netlink interface
   FILES:=$(LINUX_DIR)/net/netfilter/nf_conntrack_netlink.ko
   KCONFIG:=CONFIG_NF_CT_NETLINK CONFIG_NF_CONNTRACK_EVENTS=y CONFIG_NETFILTER_NETLINK_GLUE_CT=y
-  AUTOLOAD:=$(call AutoProbe,nf_conntrack_netlink)
+  # Loaded on demand via nfnetlink-subsys-1 / nfnetlink-subsys-2 aliases.
   $(call AddDepends/nfnetlink,+kmod-nf-conntrack)
 endef
 
@@ -1286,7 +1286,8 @@ define KernelPackage/nft-core
   TITLE:=Netfilter nf_tables support
   DEPENDS:=+kmod-nfnetlink +kmod-nf-reject +IPV6:kmod-nf-reject6 +kmod-nf-nat +kmod-nf-log
   FILES:=$(foreach mod,$(NFT_CORE-m),$(LINUX_DIR)/net/$(mod).ko)
-  AUTOLOAD:=$(call AutoProbe,$(notdir $(NFT_CORE-m)))
+  # Idle nft expression/object modules load on demand via nft-expr-* / nft-obj-* aliases.
+  AUTOLOAD:=$(call AutoProbe,$(filter-out nft_hash nft_log nft_numgen nft_quota nft_reject_ipv4 nft_reject_ipv6,$(notdir $(NFT_CORE-m))))
   KCONFIG:= \
 	CONFIG_NFT_COMPAT=n \
 	CONFIG_NFT_QUEUE=n \
@@ -1346,7 +1347,8 @@ define KernelPackage/nft-nat
   TITLE:=Netfilter nf_tables NAT support
   DEPENDS:=+kmod-nft-core +kmod-nf-nat
   FILES:=$(foreach mod,$(NFT_NAT-m),$(LINUX_DIR)/net/$(mod).ko)
-  AUTOLOAD:=$(call AutoProbe,$(notdir $(NFT_NAT-m)))
+  # nft_nat loads on demand via nft-expr-nat when explicit snat/dnat rules are used.
+  AUTOLOAD:=$(call AutoProbe,$(filter-out nft_nat,$(notdir $(NFT_NAT-m))))
   KCONFIG:=$(KCONFIG_NFT_NAT)
 endef
 
@@ -1363,7 +1365,7 @@ define KernelPackage/nft-offload
   FILES:= \
 	$(LINUX_DIR)/net/netfilter/nf_flow_table_inet.ko \
 	$(LINUX_DIR)/net/netfilter/nft_flow_offload.ko
-  AUTOLOAD:=$(call AutoProbe,nf_flow_table_inet nft_flow_offload)
+  # Loaded on demand via nf-flowtable-* and nft-expr-flow_offload aliases.
 endef
 
 $(eval $(call KernelPackage,nft-offload))

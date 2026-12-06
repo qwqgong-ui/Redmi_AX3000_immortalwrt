@@ -1,0 +1,1341 @@
+#!/usr/bin/env python3
+"""Host-side regression tests for Redmi AX3000 performance, NSS parity, and memory optimizations.
+
+Exercises real scripts, Make evaluation, kconfig merging, patch application, and
+compiled C behavior with ASan/UBSan. No router access is performed.
+"""
+
+from pathlib import Path
+import os
+import re
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_ecm_256m_profile_makefile():
+    makefile = (ROOT / "package/kernel/qca-nss-ecm/Makefile").read_text()
+    match = re.search(r"ECM_256M_PROFILE=(\$\([^\n]+)", makefile)
+    assert match, "ECM_256M_PROFILE assignment missing from qca-nss-ecm/Makefile"
+    expr = match.group(1)
+    assert "CONFIG_ATH11K_MEM_PROFILE_256M" not in makefile, (
+        "Dead CONFIG_ATH11K_MEM_PROFILE_256M symbol still referenced in qca-nss-ecm/Makefile"
+    )
+    assert "CONFIG_NSS_MEM_PROFILE_LOW" in makefile
+    assert "CONFIG_ATH11K_NSS_MEM_PROFILE_256M" in makefile
+
+    cases = [
+        ({}, "n"),
+        ({"CONFIG_NSS_MEM_PROFILE_LOW": "y"}, "y"),
+        ({"CONFIG_ATH11K_NSS_MEM_PROFILE_256M": "y"}, "y"),
+        ({"CONFIG_NSS_MEM_PROFILE_LOW": "y", "CONFIG_ATH11K_NSS_MEM_PROFILE_256M": "y"}, "y"),
+    ]
+    with tempfile.TemporaryDirectory(prefix="ecm-mk-test-") as tmp:
+        mk = Path(tmp) / "eval.mk"
+        mk.write_text(f"VAL:={expr}\nall:\n\t@printf '%s' '$(VAL)'\n")
+        for vars_map, expected in cases:
+            cmd = ["make", "-s", "-f", str(mk)] + [f"{k}={v}" for k, v in vars_map.items()]
+            res = subprocess.run(cmd, text=True, capture_output=True, check=True)
+            assert res.stdout == expected, (vars_map, res.stdout, expected)
+    print("PASS ECM Makefile: ECM_256M_PROFILE resolves y/n via live 256M symbols")
+
+
+def test_profile_and_kconfig_merge():
+    profile = (ROOT / "configs/redmi-ax3000-nss-wifi.config").read_text()
+    assert "CONFIG_ATH11K_MEM_PROFILE_256M=" not in profile, "Dead symbol left in profile"
+    assert "CONFIG_NSS_MEM_PROFILE_LOW=y" in profile
+    assert "CONFIG_ATH11K_NSS_MEM_PROFILE_256M=y" in profile
+    assert "CONFIG_KERNEL_ZRAM_BACKEND_LZO=y" in profile
+    assert "CONFIG_KERNEL_ZRAM_BACKEND_ZSTD=y" in profile
+    assert "CONFIG_KERNEL_ZRAM_DEF_COMP_ZSTD=y" in profile
+    assert "# CONFIG_KERNEL_CGROUPS is not set" in profile
+    assert "# CONFIG_KERNEL_KEYS is not set" in profile
+    assert "# CONFIG_KERNEL_MPTCP is not set" in profile
+    assert "# CONFIG_KERNEL_NF_CONNTRACK_TIMEOUT is not set" in profile
+    assert "CONFIG_KERNEL_SQUASHFS_FRAGMENT_CACHE_SIZE=2" in profile
+
+    # 1. Run OpenWrt's actual scripts/config/conf (--olddefconfig) against Config-kernel.in + zram config.
+    with tempfile.TemporaryDirectory(prefix="openwrt-kconf-test-") as tmp:
+        t = Path(tmp)
+        srcs = [
+            "conf.c", "confdata.c", "expr.c", "lexer.lex.c", "menu.c",
+            "parser.tab.c", "preprocess.c", "symbol.c", "util.c",
+        ]
+        subprocess.run(
+            ["cc", "-O2", "-I", str(ROOT / "scripts/config")]
+            + [str(ROOT / "scripts/config" / s) for s in srcs]
+            + ["-o", str(t / "conf")],
+            check=True,
+        )
+        other = (ROOT / "package/kernel/linux/modules/other.mk").read_text()
+        zstart = other.index("define KernelPackage/zram/config")
+        zend = other.index("endef", zstart)
+        zram_kconf = "\n".join(other[zstart:zend].splitlines()[1:])
+
+        kconfig = t / "Kconfig"
+        kconfig.write_text(
+            'mainmenu "OpenWrt Kernel Config Test"\n'
+            "config aarch64\n\tdef_bool y\n"
+            "config IPV6\n\tdef_bool y\n"
+            "config PACKAGE_kmod-zram\n\tdef_bool y\n"
+            + "".join(
+                f"config {sym}\n\tdef_bool n\n"
+                for sym in (
+                    "x86_64", "arm", "arm_v7", "armeb", "i386", "riscv64",
+                    "SMALL_FLASH", "LOW_MEMORY_FOOTPRINT", "BUILDBOT", "HOST_OS_MACOS",
+                    "TARGET_x86", "TARGET_x86_64", "TARGET_armsr", "TARGET_armsr_armv8",
+                    "TARGET_pistachio", "TARGET_bcm27xx", "TARGET_bcm27xx_bcm2709",
+                    "TARGET_bcm27xx_bcm2710", "TARGET_bcm27xx_bcm2711", "TARGET_bcm27xx_bcm2712",
+                    "TARGET_bcm53xx", "TARGET_ipq806x_chromium", "TARGET_mediatek_filogic",
+                    "TARGET_mvebu_cortexa53", "TARGET_mvebu_cortexa72", "TARGET_rockchip",
+                    "TARGET_sunxi_cortexa53", "TARGET_microchipsw", "TARGET_uml",
+                )
+            )
+            + "config DWARVES\n\tbool\n"
+            + f'source "{ROOT / "config/Config-kernel.in"}"\n'
+            + zram_kconf
+            + "\n"
+        )
+        cfg = t / ".config"
+        cfg.write_text(profile)
+        res = subprocess.run([str(t / "conf"), "--olddefconfig", str(kconfig)], cwd=t, text=True, capture_output=True)
+        assert res.returncode == 0 and res.stderr == "", (res.returncode, res.stderr)
+        resolved = set(cfg.read_text().splitlines())
+
+        must_have_openwrt = {
+            "# CONFIG_KERNEL_CGROUPS is not set",
+            "# CONFIG_KERNEL_ELF_CORE is not set",
+            "# CONFIG_KERNEL_FANOTIFY is not set",
+            "# CONFIG_KERNEL_FHANDLE is not set",
+            "# CONFIG_KERNEL_KEYS is not set",
+            "# CONFIG_KERNEL_POSIX_MQUEUE is not set",
+            "# CONFIG_KERNEL_IPV6_SEG6_LWTUNNEL is not set",
+            "# CONFIG_KERNEL_NET_L3_MASTER_DEV is not set",
+            "# CONFIG_KERNEL_MPTCP is not set",
+            "# CONFIG_KERNEL_NF_CONNTRACK_TIMEOUT is not set",
+            "# CONFIG_USE_FS_ACL_ATTR is not set",
+            "# CONFIG_KERNEL_FS_POSIX_ACL is not set",
+            "# CONFIG_KERNEL_UBIFS_FS_SECURITY is not set",
+            "CONFIG_KERNEL_SQUASHFS_FRAGMENT_CACHE_SIZE=2",
+            "CONFIG_KERNEL_ZRAM_BACKEND_LZO=y",
+            "CONFIG_KERNEL_ZRAM_BACKEND_ZSTD=y",
+            "CONFIG_KERNEL_ZRAM_DEF_COMP_ZSTD=y",
+            "# CONFIG_KERNEL_ZRAM_DEF_COMP_LZORLE is not set",
+            # Runtime essentials verified against live router / procd / c123 / NSS multicast:
+            "CONFIG_KERNEL_IO_URING=y",
+            "CONFIG_KERNEL_AIO=y",
+            "CONFIG_KERNEL_NAMESPACES=y",
+            "CONFIG_KERNEL_SECCOMP=y",
+            "CONFIG_KERNEL_IP_MROUTE=y",
+            "CONFIG_KERNEL_IPV6_MROUTE=y",
+            "CONFIG_KERNEL_CC_OPTIMIZE_FOR_PERFORMANCE=y",
+            "CONFIG_KERNEL_PREEMPT_NONE=y",
+        }
+        missing_ow = must_have_openwrt - resolved
+        assert not missing_ow, f"Resolved OpenWrt Kconfig missing expected lines: {sorted(missing_ow)}"
+        assert not any("CONFIG_KERNEL_MEMCG=" in line for line in resolved), "MEMCG must not be enabled"
+        assert not any("CONFIG_KERNEL_CGROUP_" in line and "=y" in line for line in resolved), "CGROUP controllers must not be enabled"
+
+        # 2. Simulate include/kernel-defaults.mk target merge + CONFIG_KERNEL_* override append.
+        target_cfg = subprocess.run(
+            [
+                str(ROOT / "scripts/kconfig.pl"),
+                "+",
+                "+",
+                str(ROOT / "target/linux/generic/config-6.18"),
+                str(ROOT / "target/linux/qualcommax/config-6.18"),
+                str(ROOT / "target/linux/qualcommax/ipq50xx/config-default"),
+            ],
+            text=True,
+            capture_output=True,
+            check=True,
+        ).stdout
+        translated = subprocess.run(
+            ["awk", r'/^(#[[:space:]]+)?CONFIG_KERNEL/{sub("CONFIG_KERNEL_","CONFIG_");print}', str(cfg)],
+            text=True,
+            capture_output=True,
+            check=True,
+        ).stdout
+        (t / "ktarget").write_text(target_cfg)
+        (t / "kover").write_text(translated)
+        merged = subprocess.run(
+            [str(ROOT / "scripts/kconfig.pl"), "+", str(t / "ktarget"), str(t / "kover")],
+            text=True,
+            capture_output=True,
+            check=True,
+        ).stdout
+
+    lines = set(merged.splitlines())
+    expected_present = {
+        "CONFIG_NR_CPUS=2",
+        "CONFIG_LOG_BUF_SHIFT=16",
+        "# CONFIG_ARM64_CNP is not set",
+        "# CONFIG_ARM64_PTR_AUTH is not set",
+        "# CONFIG_ARM64_PTR_AUTH_KERNEL is not set",
+        "# CONFIG_ARM64_SVE is not set",
+        "# CONFIG_UNMAP_KERNEL_AT_EL0 is not set",
+        "# CONFIG_COREDUMP is not set",
+        "# CONFIG_CGROUPS is not set",
+        "# CONFIG_KEYS is not set",
+        "# CONFIG_MPTCP is not set",
+        "# CONFIG_NF_CONNTRACK_TIMEOUT is not set",
+        "# CONFIG_SCHED_MC is not set",
+        "# CONFIG_SCHED_SMT is not set",
+        "# CONFIG_IIO is not set",
+        "# CONFIG_MIKROTIK is not set",
+        "# CONFIG_MIKROTIK_RB_SYSFS is not set",
+        "# CONFIG_MIKROTIK_WLAN_DECOMPRESS_LZ77 is not set",
+        "# CONFIG_MTD_NAND_ECC_SW_HAMMING is not set",
+        "# CONFIG_MTD_NAND_QCOM is not set",
+        "# CONFIG_MTD_RAW_NAND is not set",
+        "# CONFIG_MTD_ROUTERBOOT_PARTS is not set",
+        "# CONFIG_NVMEM_LAYOUT_MIKROTIK is not set",
+        "# CONFIG_LEDS_TLC591XX is not set",
+        "# CONFIG_PHY_QCOM_QMP is not set",
+        "# CONFIG_PHY_QCOM_QMP_COMBO is not set",
+        "# CONFIG_PHY_QCOM_QMP_PCIE is not set",
+        "# CONFIG_PHY_QCOM_QMP_PCIE_8996 is not set",
+        "# CONFIG_PHY_QCOM_QMP_UFS is not set",
+        "# CONFIG_PHY_QCOM_QMP_USB is not set",
+        "# CONFIG_PINCTRL_AW9523 is not set",
+        "# CONFIG_POWER_SUPPLY is not set",
+        "# CONFIG_QCA807X_PHY is not set",
+        "# CONFIG_RPMSG_QCOM_GLINK_RPM is not set",
+        "# CONFIG_BLK_DEV_SD is not set",
+        "# CONFIG_DEBUG_BUGVERBOSE is not set",
+        "# CONFIG_I2C is not set",
+        "# CONFIG_I2C_BOARDINFO is not set",
+        "# CONFIG_I2C_CHARDEV is not set",
+        "# CONFIG_I2C_HELPER_AUTO is not set",
+        "# CONFIG_I2C_QUP is not set",
+        "# CONFIG_PCIEAER is not set",
+        "# CONFIG_PCIE_PME is not set",
+        "# CONFIG_RAS is not set",
+        "# CONFIG_REGMAP_I2C is not set",
+        "# CONFIG_REMOTEPROC_CDEV is not set",
+        "# CONFIG_RPMSG_CHAR is not set",
+        "# CONFIG_RPMSG_QCOM_SMD is not set",
+        "# CONFIG_RTC_CLASS is not set",
+        "# CONFIG_RTC_I2C_AND_SPI is not set",
+        "# CONFIG_SCSI is not set",
+        "# CONFIG_SCSI_COMMON is not set",
+        "# CONFIG_SERIAL_8250 is not set",
+        "# CONFIG_SERIAL_8250_16550A_VARIANTS is not set",
+        "# CONFIG_SERIAL_8250_CONSOLE is not set",
+        "# CONFIG_SERIAL_8250_DMA is not set",
+        "# CONFIG_SERIAL_8250_FSL is not set",
+        "CONFIG_ZRAM_BACKEND_LZO=y",
+        "CONFIG_ZRAM_BACKEND_ZSTD=y",
+        "CONFIG_ZRAM_DEF_COMP_ZSTD=y",
+        "CONFIG_IO_URING=y",
+        "CONFIG_SQUASHFS_FRAGMENT_CACHE_SIZE=2",
+        # Other ipq50xx boards and IPQ5018 hardware still require these:
+        "CONFIG_BLK_DEV_LOOP=y",
+        "CONFIG_MTD_NAND_CORE=y",
+        "CONFIG_MTD_NAND_ECC=y",
+        "CONFIG_MTD_SPI_NAND=y",
+        "CONFIG_SPI_QPIC_SNAND=y",
+        "CONFIG_QCOM_APM=y",
+        "CONFIG_USB=y",
+        "CONFIG_MMC=y",
+        "CONFIG_PHY_QCOM_QUSB2=y",
+        "CONFIG_AT803X_PHY=y",
+        "CONFIG_QCA808X_PHY=y",
+        "CONFIG_DEV_COREDUMP=y",
+        "CONFIG_DWMAC_IPQ5018=y",
+        "CONFIG_NET_DSA_QCA8K=y",
+        "CONFIG_CRYPTO_ZSTD=y",
+        "CONFIG_SERIAL_MSM=y",
+        "CONFIG_SERIAL_MSM_CONSOLE=y",
+        "CONFIG_RPMSG_QCOM_GLINK_SMEM=y",
+        "CONFIG_HWMON=y",
+        "CONFIG_ARM_GIC=y",
+        "CONFIG_ARM_GIC_V2M=y",
+    }
+    missing = expected_present - lines
+    assert not missing, f"Unexpected ipq50xx merged kconfig lines missing: {sorted(missing)}"
+
+    dts = (ROOT / "target/linux/qualcommax/dts/ipq5000-ax3000.dts").read_text()
+    assert re.search(r'bootargs-append\s*=\s*"[^"]*\bslub_max_order=1\b[^"]*"', dts), (
+        "slub_max_order=1 missing from ipq5000-ax3000.dts bootargs-append"
+    )
+    print("PASS profile/kconfig/DTS: real conf --olddefconfig + kernel-defaults merge (no CGROUPS/MEMCG/MPTCP/PAC/SVE/KPTI/QMP, keeps io_uring, NR_CPUS=2, LOG_BUF_SHIFT=16, ZRAM zstd, slub_max_order=1)")
+
+
+def test_ax3000_irq_affinity():
+    script_path = ROOT / "target/linux/qualcommax/ipq50xx/base-files/etc/init.d/ax3000-irq-affinity"
+    subprocess.run(["sh", "-n", str(script_path)], check=True)
+    raw_script = script_path.read_text()
+
+    sample_interrupts = (
+        "           CPU0       CPU1\n"
+        " 15:          0          0 GIC-0 239 Level     bam_dma\n"
+        " 17:    1312705          0 GIC-0 178 Level     bam_dma\n"
+        " 45:    1178797          0 GIC-0 434 Edge      nss_empty_buf_sos\n"
+        " 46:     892231          0 GIC-0 433 Edge      nss_empty_buf_queue\n"
+        " 48:   79475951          0 GIC-0 431 Edge      nss_queue0\n"
+        " 49:          0     246652 GIC-0 430 Edge      nss_queue1\n"
+        " 54:          3          0 GIC-0 324 Edge      ce0\n"
+        " 55:    2186448          0 GIC-0 325 Edge      ce1\n"
+        " 56:    8930354          0 GIC-0 326 Edge      ce2\n"
+        " 57:     123202          0 GIC-0 327 Edge      ce3\n"
+        " 58:          0          0 GIC-0 329 Edge      ce5\n"
+        " 59:    9150705          0 GIC-0 363 Edge      rxdma2host-destination-ring-mac1\n"
+        " 60:         33          0 GIC-0 366 Edge      reo2host-status\n"
+        " 61:    9494961          0 GIC-0 354 Edge      ppdu-end-interrupts-mac1\n"
+        " 62:          1          0 GIC-0 357 Edge      rxdma2host-monitor-status-ring-mac1\n"
+        " 63:          3          0 GIC-0 448 Edge      ce0\n"
+        " 64:    1961855          0 GIC-0 449 Edge      ce1\n"
+        " 65:    1538966          0 GIC-0 450 Edge      ce2\n"
+        " 66:       2541          0 GIC-0 451 Edge      ce3\n"
+        " 67:          0          0 GIC-0 452 Edge      ce5\n"
+        " 71:      45639          0 GIC-0 456 Edge      DP_EXT_IRQ\n"
+        " 88:         12          0 GIC-0 460 Edge      ce10\n"
+        " 89:         12          0 GIC-0 461 Edge      my_ce0\n"
+        "IPI1:    998254   17543688       Function call interrupts\n"
+    )
+    ce_irqs = (54, 55, 56, 57, 58, 63, 64, 65, 66, 67)
+    cpu0_irqs = (15, 17, 45, 46)
+    cpu1_irqs = (59, 60, 61, 62, 71)
+    untouched_irqs = (48, 49, 88, 89)
+
+    for case in ("dual-cpu", "cpu1-offline", "other-board", "missing-board"):
+        with tempfile.TemporaryDirectory(prefix="ax3000-irq-test-") as tmp:
+            base = Path(tmp)
+            proc = base / "proc"
+            sys_cpu1 = base / "sys/devices/system/cpu/cpu1"
+            sysinfo = base / "tmp/sysinfo"
+            proc.mkdir(parents=True)
+            sys_cpu1.mkdir(parents=True)
+            sysinfo.mkdir(parents=True)
+
+            if case == "dual-cpu":
+                (sysinfo / "board_name").write_text("redmi,ax3000\n")
+                (sys_cpu1 / "online").write_text("1\n")
+            elif case == "cpu1-offline":
+                (sysinfo / "board_name").write_text("redmi,ax3000\n")
+                (sys_cpu1 / "online").write_text("0\n")
+            elif case == "other-board":
+                (sysinfo / "board_name").write_text("xiaomi,ax6000\n")
+                (sys_cpu1 / "online").write_text("1\n")
+            else:
+                (sys_cpu1 / "online").write_text("1\n")
+
+            (proc / "interrupts").write_text(sample_interrupts)
+            for irq in ce_irqs + cpu0_irqs + cpu1_irqs + untouched_irqs:
+                d = proc / "irq" / str(irq)
+                d.mkdir(parents=True)
+                initial = "0\n" if irq == 48 else "1\n" if irq == 49 else "0-1\n"
+                (d / "smp_affinity_list").write_text(initial)
+
+            script = raw_script.replace("/tmp/sysinfo", str(sysinfo))
+            script = script.replace("/proc/", "@PROC@")
+            script = script.replace("/sys/", str(base / "sys") + "/")
+            script = script.replace("@PROC@", str(proc) + "/")
+
+            res = subprocess.run(["sh"], input=script + "\nstart\n", text=True, capture_output=True)
+            assert res.returncode == 0 and res.stderr == "", (case, res.returncode, res.stderr)
+
+            # nss_queue0, nss_queue1, and near-match IRQ names must never be overwritten.
+            assert (proc / "irq/48/smp_affinity_list").read_text().strip() == "0", case
+            assert (proc / "irq/49/smp_affinity_list").read_text().strip() == "1", case
+            assert (proc / "irq/88/smp_affinity_list").read_text().strip() == "0-1", case
+            assert (proc / "irq/89/smp_affinity_list").read_text().strip() == "0-1", case
+
+            if case == "dual-cpu":
+                for irq in ce_irqs + cpu0_irqs:
+                    assert (proc / f"irq/{irq}/smp_affinity_list").read_text().strip() == "0", (case, irq)
+                for irq in cpu1_irqs:
+                    assert (proc / f"irq/{irq}/smp_affinity_list").read_text().strip() == "1", (case, irq)
+            elif case == "cpu1-offline":
+                for irq in ce_irqs + cpu0_irqs + cpu1_irqs:
+                    assert (proc / f"irq/{irq}/smp_affinity_list").read_text().strip() == "0", (case, irq)
+            else:
+                for irq in ce_irqs + cpu0_irqs + cpu1_irqs:
+                    assert (proc / f"irq/{irq}/smp_affinity_list").read_text().strip() == "0-1", (case, irq)
+
+            res_stop = subprocess.run(["sh"], input=script + "\nstop\n", text=True, capture_output=True)
+            assert res_stop.returncode == 0 and res_stop.stderr == "", (case, res_stop.stderr)
+            expected_stop = "0" if case == "cpu1-offline" else "0-1"
+            for irq in cpu0_irqs + cpu1_irqs:
+                assert (proc / f"irq/{irq}/smp_affinity_list").read_text().strip() == expected_stop, (case, irq)
+            # Q6 CE IRQs must stay pinned to CPU0 on redmi,ax3000 even after stop().
+            expected_ce_stop = "0" if case in ("dual-cpu", "cpu1-offline") else "0-1"
+            for irq in ce_irqs:
+                assert (proc / f"irq/{irq}/smp_affinity_list").read_text().strip() == expected_ce_stop, (case, irq)
+            assert (proc / "irq/48/smp_affinity_list").read_text().strip() == "0", case
+            assert (proc / "irq/49/smp_affinity_list").read_text().strip() == "1", case
+
+    print("PASS ax3000-irq-affinity: CPU0 CE/NSS + CPU1 Wi-Fi DP (incl. reo2host-status), CE stays CPU0 on stop, offline/board/exact-name guards")
+
+
+def test_zram_uci_defaults():
+    script_path = ROOT / "target/linux/qualcommax/ipq50xx/base-files/etc/uci-defaults/99-redmi-ax3000-zram"
+    subprocess.run(["sh", "-n", str(script_path)], check=True)
+    raw_script = script_path.read_text()
+
+    cases = [
+        ("zstd-active", "redmi,ax3000", "lzo-rle lzo [zstd]\n", "zstd"),
+        ("zstd-available", "redmi,ax3000", "[lzo-rle] lzo zstd\n", "zstd"),
+        ("lzo-only", "redmi,ax3000", "[lzo-rle] lzo\n", "lzo-rle"),
+        ("false-substring", "redmi,ax3000", "[lzo-rle] notzstd zstd2\n", "lzo-rle"),
+        ("missing-sysfs", "redmi,ax3000", None, "lzo-rle"),
+        ("other-board", "xiaomi,ax6000", "[zstd]\n", None),
+        ("missing-board", None, "[zstd]\n", None),
+    ]
+    for name, board, comp_text, expected in cases:
+        with tempfile.TemporaryDirectory(prefix="ax3000-zram-test-") as tmp:
+            base = Path(tmp)
+            sysinfo = base / "tmp/sysinfo"
+            sysinfo.mkdir(parents=True)
+            if board is not None:
+                (sysinfo / "board_name").write_text(board + "\n")
+            if comp_text is not None:
+                zram_dir = base / "sys/block/zram0"
+                zram_dir.mkdir(parents=True)
+                (zram_dir / "comp_algorithm").write_text(comp_text)
+            calls = base / "uci-calls"
+            script = raw_script.replace("/tmp/sysinfo", str(sysinfo))
+            script = script.replace("/sys/", str(base / "sys") + "/")
+            harness = f'uci() {{ echo "$*" >> "{calls}"; }}\n'
+            res = subprocess.run(["sh"], input=harness + script, text=True, capture_output=True)
+            assert res.returncode == 0 and res.stderr == "", (name, res.returncode, res.stderr)
+            if expected is None:
+                assert not calls.exists(), (name, calls.read_text())
+            else:
+                out = calls.read_text().splitlines()
+                assert out == [f"-q set system.@system[0].zram_comp_algo={expected}", "-q commit system"], (name, out)
+    print("PASS 99-redmi-ax3000-zram: zstd auto-select, lzo-rle fallback, substring/missing/board guards")
+
+
+def test_nss_wifi_rps_and_ecm_ipv6_defaults():
+    nss_cfg = (ROOT / "package/network/services/nss-wifi/files/nss-wifi.config").read_text()
+    assert "option rps_hash_bitmap '3'" in nss_cfg
+    ecm_cfg = (ROOT / "package/kernel/qca-nss-ecm/files/ecm.config").read_text()
+    assert "option ipv6_enabled '1'" in ecm_cfg
+
+    nss_init_path = ROOT / "package/network/services/nss-wifi/files/nss-wifi.init"
+    ecm_init_path = ROOT / "package/kernel/qca-nss-ecm/files/qca-nss-ecm.init"
+    subprocess.run(["sh", "-n", str(nss_init_path)], check=True)
+    subprocess.run(["sh", "-n", str(ecm_init_path)], check=True)
+
+    # Verify setup_rx_queues default, explicit override, and invalid bitmap fallback.
+    raw_nss = nss_init_path.read_text()
+    for arg, expected in (("", "3"), ("1", "1"), ("2", "2"), ("3", "3"), ("99", "3"), ("bad", "3")):
+        with tempfile.TemporaryDirectory(prefix="nss-rps-bitmap-") as tmp:
+            base = Path(tmp)
+            cpu = base / "sys/devices/system/cpu/cpu1"
+            cpu.mkdir(parents=True)
+            (cpu / "online").write_text("1\n")
+            proc = base / "proc"
+            rps = proc / "sys/dev/nss/rps"
+            rps.mkdir(parents=True)
+            (rps / "enable").write_text("0\n")
+            (rps / "hash_bitmap").write_text("0\n")
+            for irq in (48, 49):
+                d = proc / "irq" / str(irq)
+                d.mkdir(parents=True)
+                (d / "smp_affinity_list").write_text("0-1\n")
+            (proc / "interrupts").write_text(" 48: 0 0 GIC nss_queue0\n 49: 0 0 GIC nss_queue1\n")
+            script = raw_nss.replace(". /lib/functions.sh", ":")
+            script = script.replace("/proc/", "@PROC@")
+            script = script.replace("/sys/", str(base / "sys") + "/")
+            script = script.replace("@PROC@", str(proc) + "/")
+            res = subprocess.run(
+                ["sh"],
+                input=f"logger() {{ :; }}\n{script}\nsetup_rx_queues '{arg}'\n",
+                text=True,
+                capture_output=True,
+            )
+            assert res.returncode == 0, (arg, res.stderr)
+            assert (rps / "hash_bitmap").read_text().strip() == expected, (arg, expected)
+            assert (rps / "enable").read_text().strip() == "1", arg
+
+    # Verify ECM honors ipv6_enabled default=1 and explicit ipv6_enabled=0.
+    raw_ecm = ecm_init_path.read_text()
+    for uci_ipv6, expected_v6_stop in ((None, "0"), ("1", "0"), ("0", "1")):
+        with tempfile.TemporaryDirectory(prefix="ecm-v6-test-") as tmp:
+            base = Path(tmp)
+            sys_dir = base / "sys"
+            proc_nf = base / "proc/sys/net/netfilter"
+            proc_nf.mkdir(parents=True)
+            (proc_nf / "nf_conntrack_events").write_text("2\n")
+            for mod, param, val in (
+                ("qca_nss_drv", "core0_ready", "1"),
+                ("ath11k", "nss_offload", "1"),
+            ):
+                p = sys_dir / "module" / mod / "parameters"
+                p.mkdir(parents=True)
+                (p / param).write_text(val)
+            (sys_dir / "module/qca_nss_bridge_mgr").mkdir()
+            dbg = sys_dir / "kernel/debug/ecm"
+            (dbg / "ecm_classifier_default").mkdir(parents=True)
+            (dbg / "ecm_db").mkdir()
+            for f in ("front_end_ipv4_stop", "front_end_ipv6_stop", "ecm_db/defunct_all",
+                      "ecm_classifier_default/accel_delay_pkts"):
+                (dbg / f).write_text("1\n")
+            text = raw_ecm.replace(". /lib/functions.sh", ":").replace("/proc/sys/", "@PROC_SYS@/")
+            text = text.replace("/sys/", str(sys_dir) + "/").replace("@PROC_SYS@/", str(base / "proc/sys") + "/")
+            text = text.replace("/var/run/ecm", str(base / "state"))
+            prelude = r'''
+config_load() { :; }
+config_get_bool() {
+    local var="$1" opt="$3" def="$4" val=""
+    if [ "$opt" = ipv6_enabled ] && [ -n "$UCI_IPV6" ]; then
+        val="$UCI_IPV6"
+    else
+        val="$def"
+    fi
+    eval "$var=\"\$val\""
+}
+config_get() { eval "$1=\"\$4\""; }
+logger() { :; }
+uci() { echo 0; }
+modprobe() { :; }
+insmod() { mkdir -p "$SYS/module/ecm"; }
+rmmod() { rm -rf "$SYS/module/ecm"; }
+'''
+            env = dict(os.environ, SYS=str(sys_dir), UCI_IPV6="" if uci_ipv6 is None else uci_ipv6)
+            res = subprocess.run(["sh"], input=prelude + text + "\nstart_service\n", text=True, env=env, capture_output=True)
+            assert res.returncode == 0, (uci_ipv6, res.stderr)
+            assert (dbg / "front_end_ipv4_stop").read_text().strip() == "0", uci_ipv6
+            assert (dbg / "front_end_ipv6_stop").read_text().strip() == expected_v6_stop, uci_ipv6
+    print("PASS nss-wifi RPS bitmap=3 & ECM IPv6 default=1 (with UCI override and invalid-input guards)")
+
+
+def test_ath11k_skip_empty_threaded_napi_patch():
+    p_base = ROOT / "package/kernel/mac80211/patches/nss/ath11k/999-800-ath11k-Add-threaded-napi.patch"
+    p_fix = ROOT / "package/kernel/mac80211/patches/nss-extra/ath11k/999-9983-ath11k-skip-threaded-napi-for-empty-irq-groups.patch"
+    assert p_base.exists() and p_fix.exists()
+
+    # Build a synthetic tree containing the exact post-999-800 functions, apply 999-9983
+    # with `patch --fuzz=0 -p1`, then compile and execute both functions under ASan/UBSan.
+    ahb_post_800 = (
+        "static void ath11k_ahb_ext_irq_enable(struct ath11k_base *ab)\n"
+        "{\n"
+        "\tint i;\n"
+        "\n"
+        "\tfor (i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++) {\n"
+        "\t\tstruct ath11k_ext_irq_grp *irq_grp = &ab->ext_irq_grp[i];\n"
+        "\n"
+        "\t\tif (!irq_grp->napi_enabled) {\n"
+        "\t\t\tdev_set_threaded(irq_grp->napi_ndev, NETDEV_NAPI_THREADED_ENABLED);\n"
+        "\t\t\tnapi_enable(&irq_grp->napi);\n"
+        "\t\t\tirq_grp->napi_enabled = true;\n"
+        "\t\t}\n"
+        "\t}\n"
+        "}\n"
+    )
+    pcic_post_800 = (
+        "void ath11k_pcic_ext_irq_enable(struct ath11k_base *ab)\n"
+        "{\n"
+        "\tint i;\n"
+        "\n"
+        "\tfor (i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++) {\n"
+        "\t\tstruct ath11k_ext_irq_grp *irq_grp = &ab->ext_irq_grp[i];\n"
+        "\n"
+        "\t\tif (!irq_grp->napi_enabled) {\n"
+        "\t\t\tdev_set_threaded(irq_grp->napi_ndev, NETDEV_NAPI_THREADED_ENABLED);\n"
+        "\t\t\tnapi_enable(&irq_grp->napi);\n"
+        "\t\t\tirq_grp->napi_enabled = true;\n"
+        "\t\t}\n"
+        "\t}\n"
+        "}\n"
+    )
+    with tempfile.TemporaryDirectory(prefix="ath11k-napi-patch-test-") as tmp:
+        tree = Path(tmp)
+        ath = tree / "drivers/net/wireless/ath/ath11k"
+        ath.mkdir(parents=True)
+        (ath / "ahb.c").write_text("\n" * 385 + ahb_post_800)
+        (ath / "pcic.c").write_text("\n" * 500 + pcic_post_800)
+
+        res = subprocess.run(
+            ["patch", "-p1", "--fuzz=0", "-i", str(p_fix)],
+            cwd=tree,
+            text=True,
+            capture_output=True,
+        )
+        assert res.returncode == 0, (res.stdout, res.stderr)
+
+        patched_ahb = (ath / "ahb.c").read_text().strip()
+        patched_pcic = (ath / "pcic.c").read_text().strip()
+        harness = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#define ATH11K_EXT_IRQ_GRP_NUM_MAX 11
+#define NETDEV_NAPI_THREADED_ENABLED 1
+struct net_device { int threaded_calls; };
+struct napi_struct { int enable_calls; };
+struct ath11k_ext_irq_grp {
+    uint32_t num_irq;
+    bool napi_enabled;
+    struct net_device *napi_ndev;
+    struct napi_struct napi;
+};
+struct ath11k_base { struct ath11k_ext_irq_grp ext_irq_grp[ATH11K_EXT_IRQ_GRP_NUM_MAX]; };
+static void dev_set_threaded(struct net_device *d, int mode) {
+    assert(mode == NETDEV_NAPI_THREADED_ENABLED);
+    d->threaded_calls++;
+}
+static void napi_enable(struct napi_struct *n) { n->enable_calls++; }
+'''
+        main = r'''
+int main(void) {
+    struct net_device ndev_ahb[ATH11K_EXT_IRQ_GRP_NUM_MAX] = {0};
+    struct net_device ndev_pci[ATH11K_EXT_IRQ_GRP_NUM_MAX] = {0};
+    struct ath11k_base ahb_ab = {0}, pci_ab = {0};
+    for (int i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++) {
+        ahb_ab.ext_irq_grp[i].napi_ndev = &ndev_ahb[i];
+        pci_ab.ext_irq_grp[i].napi_ndev = &ndev_pci[i];
+    }
+    /* Match live IPQ5018 AHB (groups 0, 4, 6 active: 4 IRQs) and QCN6122 PCIC (group 3 active: 1 IRQ). */
+    ahb_ab.ext_irq_grp[0].num_irq = 1;
+    ahb_ab.ext_irq_grp[4].num_irq = 2;
+    ahb_ab.ext_irq_grp[6].num_irq = 1;
+    pci_ab.ext_irq_grp[3].num_irq = 1;
+
+    ath11k_ahb_ext_irq_enable(&ahb_ab);
+    ath11k_pcic_ext_irq_enable(&pci_ab);
+    /* Second enable call must be idempotent while napi_enabled is true. */
+    ath11k_ahb_ext_irq_enable(&ahb_ab);
+    ath11k_pcic_ext_irq_enable(&pci_ab);
+
+    int ahb_threads = 0, pci_threads = 0;
+    for (int i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++) {
+        assert(ahb_ab.ext_irq_grp[i].napi_enabled);
+        assert(ahb_ab.ext_irq_grp[i].napi.enable_calls == 1);
+        assert(ndev_ahb[i].threaded_calls == (ahb_ab.ext_irq_grp[i].num_irq ? 1 : 0));
+        ahb_threads += ndev_ahb[i].threaded_calls;
+
+        assert(pci_ab.ext_irq_grp[i].napi_enabled);
+        assert(pci_ab.ext_irq_grp[i].napi.enable_calls == 1);
+        assert(ndev_pci[i].threaded_calls == (pci_ab.ext_irq_grp[i].num_irq ? 1 : 0));
+        pci_threads += ndev_pci[i].threaded_calls;
+    }
+    assert(ahb_threads == 3 && pci_threads == 1);
+
+    /* Simulate crash recovery disable + re-enable cycle: empty groups must still skip dev_set_threaded(). */
+    for (int i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++) {
+        ahb_ab.ext_irq_grp[i].napi_enabled = false;
+        pci_ab.ext_irq_grp[i].napi_enabled = false;
+    }
+    ath11k_ahb_ext_irq_enable(&ahb_ab);
+    ath11k_pcic_ext_irq_enable(&pci_ab);
+    for (int i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++) {
+        assert(ndev_ahb[i].threaded_calls == (ahb_ab.ext_irq_grp[i].num_irq ? 2 : 0));
+        assert(ndev_pci[i].threaded_calls == (pci_ab.ext_irq_grp[i].num_irq ? 2 : 0));
+    }
+
+    /* Host-mode (nss_offload=0): all 11 groups have IRQs and must still get threaded NAPI. */
+    struct net_device ndev_host[ATH11K_EXT_IRQ_GRP_NUM_MAX] = {0};
+    struct ath11k_base host_ab = {0};
+    for (int i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++) {
+        host_ab.ext_irq_grp[i].napi_ndev = &ndev_host[i];
+        host_ab.ext_irq_grp[i].num_irq = 1;
+    }
+    ath11k_ahb_ext_irq_enable(&host_ab);
+    for (int i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++) {
+        assert(ndev_host[i].threaded_calls == 1);
+    }
+    return 0;
+}
+'''
+        src = tree / "test.c"
+        exe = tree / "test"
+        src.write_text(harness + patched_ahb + "\n" + patched_pcic + "\n" + main)
+        subprocess.run(
+            ["cc", "-std=gnu11", "-Wall", "-Werror", "-fsanitize=address,undefined", str(src), "-o", str(exe)],
+            check=True,
+        )
+        subprocess.run([str(exe)], check=True)
+    print("PASS 999-9983 ath11k patch: fuzz=0 apply + 4/22 threaded NAPIs (18 dead threads eliminated), recovery & host-mode under ASan/UBSan")
+
+
+def test_sysctl_conf_syntax():
+    conf = (ROOT / "target/linux/qualcommax/ipq50xx/base-files/etc/sysctl.d/99-redmi-ax3000-net.conf").read_text()
+    values = {}
+    for line in conf.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, val = line.split("=", 1)
+        values[key.strip()] = val.strip()
+    assert values["vm.vfs_cache_pressure"] == "200"
+    assert values["vm.watermark_boost_factor"] == "0"
+    assert values["net.core.rmem_default"] == "65536"
+    assert values["net.core.wmem_default"] == "65536"
+    assert values["net.ipv4.tcp_rmem"] == "4096 131072 1048576"
+    assert values["net.ipv4.tcp_notsent_lowat"] == "65536"
+    assert values["net.ipv4.tcp_fastopen"] == "3"
+    assert int(values["net.core.rmem_default"]) <= int(values["net.core.rmem_max"])
+    assert int(values["net.core.wmem_default"]) <= int(values["net.core.wmem_max"])
+    rmem_parts = [int(x) for x in values["net.ipv4.tcp_rmem"].split()]
+    assert len(rmem_parts) == 3 and rmem_parts[0] <= rmem_parts[1] <= rmem_parts[2]
+    print("PASS 99-redmi-ax3000-net.conf: sysctl syntax and memory/TCP ordering invariants")
+
+
+def test_ath11k_nss_rx_buffer_2048():
+    p998 = (ROOT / "package/kernel/mac80211/patches/nss-extra/ath11k/999-998-ath11k-pick-the-memory-profile-at-run-time.patch").read_text()
+    p9980 = (ROOT / "package/kernel/mac80211/patches/nss-extra/ath11k/999-9980-ath11k-256m-trim-tx-comp-mon-status-and-wbm-link-pools.patch").read_text()
+    sizes = [int(m.group(1)) for m in re.finditer(r"^\+\s*\.rxdma_nss_refill_ring_size\s*=\s*(\d+),", p998, re.M)]
+    assert sizes == [2048, 2048, 2048], f"Expected 2048 across 1G/512M/256M profiles, got {sizes}"
+    assert "1816" not in p9980, "Stale 1816 context left in 999-9980"
+    assert ".rxdma_nss_refill_ring_size = 2048," in p9980
+
+    # Verify 999-9980 core.c hunk applies with --fuzz=0 onto the post-999-998 256M block.
+    block_match = re.search(
+        r"(\+\t\[ATH11K_MEM_PROFILE_256M\] = \{.*?\n\+\t\},)",
+        p998,
+        re.S,
+    )
+    assert block_match
+    core_post_998 = "\n" * 105 + "\n".join(line[1:] for line in block_match.group(1).splitlines()) + "\n"
+    core_hunk = p9980[: p9980.index("--- a/drivers/net/wireless/ath/ath11k/dp.c")]
+    with tempfile.TemporaryDirectory(prefix="ath11k-9980-test-") as tmp:
+        tree = Path(tmp)
+        ath = tree / "drivers/net/wireless/ath/ath11k"
+        ath.mkdir(parents=True)
+        (ath / "core.c").write_text(core_post_998)
+        patch_file = tree / "core.patch"
+        patch_file.write_text(core_hunk)
+        res = subprocess.run(["patch", "-p1", "--fuzz=0", "-i", str(patch_file)], cwd=tree, text=True, capture_output=True)
+        assert res.returncode == 0, (res.stdout, res.stderr)
+        patched = (ath / "core.c").read_text()
+        assert ".tx_comp_ring_size = 2048," in patched
+        assert ".rxdma_nss_refill_ring_size = 2048," in patched
+        assert ".rxdma_mon_status_ring_size = 256," in patched
+    print("PASS ath11k NSS RX buffer length: 2048 across 1G/512M/256M profiles + 999-9980 fuzz=0 apply")
+
+
+def test_sqm_and_module_trim():
+    sqm_mk = (ROOT / "package/network/services/sqm-scripts/Makefile").read_text()
+    nss_sqm_mk = (ROOT / "package/network/services/sqm-scripts-nss/Makefile").read_text()
+    sqm_deps = re.search(r"(?m)^\s*DEPENDS:=(.+)$", sqm_mk).group(1).strip()
+    nss_deps = re.search(r"(?m)^\s*DEPENDS:=(.+)$", nss_sqm_mk).group(1).strip()
+    assert "CONFIG_PACKAGE_kmod-qca-nss-drv-qdisc" in sqm_mk, "PKG_CONFIG_DEPENDS missing in sqm-scripts/Makefile"
+
+    # Run real scripts/package-metadata.pl config + scripts/config/conf --olddefconfig.
+    with tempfile.TemporaryDirectory(prefix="sqm-kconf-test-") as tmp:
+        t = Path(tmp)
+        srcs = ["conf.c", "confdata.c", "expr.c", "lexer.lex.c", "menu.c",
+                "parser.tab.c", "preprocess.c", "symbol.c", "util.c"]
+        subprocess.run(
+            ["cc", "-O2", "-I", str(ROOT / "scripts/config")]
+            + [str(ROOT / "scripts/config" / s) for s in srcs]
+            + ["-o", str(t / "conf")],
+            check=True,
+        )
+        pkginfo = t / "pkginfo"
+        pkginfo.write_text(
+            f"Source-Makefile: package/network/services/sqm-scripts/Makefile\n"
+            f"Package: sqm-scripts\nSubmenu: Base system\nVersion: 1.7.2-r5\nDepends: {sqm_deps}\n"
+            f"Section: net\nCategory: Base system\nTitle: SQM\nDescription: SQM\n@@\n"
+            f"Source-Makefile: package/network/services/sqm-scripts-nss/Makefile\n"
+            f"Package: sqm-scripts-nss\nSubmenu: Base system\nVersion: 20261012-r6\nDepends: {nss_deps}\n"
+            f"Section: net\nCategory: Base system\nTitle: NSS SQM\nDescription: NSS SQM\n@@\n"
+            + "".join(
+                f"Source-Makefile: package/dummy/{p}/Makefile\nPackage: {p}\nVersion: 1\nDepends:\n"
+                f"Section: net\nCategory: Base system\nTitle: {p}\nDescription: {p}\n@@\n"
+                for p in (
+                    "tc", "tc-full", "ip", "nftables-json", "kmod-ifb", "kmod-sched-cake",
+                    "iptables", "iptables-mod-ipopt", "kmod-qca-nss-drv-qdisc", "kmod-qca-nss-drv-igs",
+                    "ucode", "ucode-mod-fs", "ucode-mod-uci", "ucode-mod-ubus", "ucode-mod-uloop", "ucode-mod-rtnl",
+                )
+            )
+        )
+        gen = subprocess.run(
+            ["perl", str(ROOT / "scripts/package-metadata.pl"), "config", str(pkginfo)],
+            text=True, capture_output=True, check=True,
+        )
+        gen_kconf = "\n".join(l for l in gen.stdout.splitlines() if "image-config.in" not in l)
+        kconf = t / "Kconfig"
+        kconf.write_text(
+            'mainmenu "SQM Dep Test"\n'
+            "config MODULES\n\tmodules\n\tbool\n\tdefault y\n"
+            "config TARGET_qualcommax_ipq50xx\n\tdef_bool y\n"
+            "config ALL\n\tdef_bool n\nconfig ALL_NONSHARED\n\tdef_bool n\nconfig ALL_KMODS\n\tdef_bool n\n"
+            + gen_kconf + "\n"
+        )
+        # NSS SQM mode: drops iptables, iptables-mod-ipopt, kmod-sched-cake; keeps sqm-scripts + kmod-ifb.
+        (t / ".config").write_text("CONFIG_PACKAGE_sqm-scripts-nss=y\n")
+        r1 = subprocess.run([str(t / "conf"), "--olddefconfig", str(kconf)], cwd=t, text=True, capture_output=True)
+        assert r1.returncode == 0 and r1.stderr == "", (r1.returncode, r1.stderr)
+        c1 = set((t / ".config").read_text().splitlines())
+        assert {"CONFIG_PACKAGE_sqm-scripts=y", "CONFIG_PACKAGE_kmod-qca-nss-drv-qdisc=y", "CONFIG_PACKAGE_kmod-ifb=y"} <= c1
+        assert {
+            "# CONFIG_PACKAGE_kmod-sched-cake is not set",
+            "# CONFIG_PACKAGE_iptables is not set",
+            "# CONFIG_PACKAGE_iptables-mod-ipopt is not set",
+        } <= c1
+
+        # Generic non-NSS SQM mode: retains kmod-sched-cake, iptables, iptables-mod-ipopt.
+        (t / ".config").write_text("CONFIG_PACKAGE_sqm-scripts=y\n")
+        r2 = subprocess.run([str(t / "conf"), "--olddefconfig", str(kconf)], cwd=t, text=True, capture_output=True)
+        assert r2.returncode == 0 and r2.stderr == "", (r2.returncode, r2.stderr)
+        c2 = set((t / ".config").read_text().splitlines())
+        assert {
+            "CONFIG_PACKAGE_kmod-sched-cake=y",
+            "CONFIG_PACKAGE_iptables=y",
+            "CONFIG_PACKAGE_iptables-mod-ipopt=y",
+            "CONFIG_PACKAGE_kmod-ifb=y",
+        } <= c2
+
+        # Evaluate include/package-pack.mk's exact filter_deps macro (apk/ipk runtime Depends:).
+        pack_mk = (ROOT / "include/package-pack.mk").read_text()
+        dep_lines = []
+        for line in pack_mk.splitlines():
+            if line.startswith(("PARENL", "PARENR", "dep_", "strip_deps", "filter_deps")):
+                dep_lines.append(line)
+        assert len(dep_lines) >= 10, "Failed to extract dep_* helpers from include/package-pack.mk"
+        eval_mk = t / "pack_deps.mk"
+        eval_mk.write_text(
+            "comma := ,\nempty :=\nspace := $(empty) $(empty)\n"
+            + "\n".join(dep_lines)
+            + f"\nSQM_DEPS := {sqm_deps}\n"
+            + "all:\n\t@printf '%s' '$(strip $(call filter_deps,$(SQM_DEPS)))'\n"
+        )
+        r_nss = subprocess.run(
+            ["make", "-s", "-f", str(eval_mk), "CONFIG_PACKAGE_kmod-qca-nss-drv-qdisc=y"],
+            text=True, capture_output=True, check=True,
+        )
+        assert r_nss.stdout.split() == ["tc", "ip", "kmod-ifb"], r_nss.stdout
+        r_gen = subprocess.run(
+            ["make", "-s", "-f", str(eval_mk)],
+            text=True, capture_output=True, check=True,
+        )
+        assert r_gen.stdout.split() == ["tc", "ip", "kmod-ifb", "kmod-sched-cake", "iptables", "iptables-mod-ipopt"], r_gen.stdout
+
+    # hwmon-core must not pull in kmod-i2c-core on I2C-less boards.
+    hwmon_mk = (ROOT / "package/kernel/linux/modules/hwmon.mk").read_text()
+    hwmon_core = hwmon_mk[hwmon_mk.index("define KernelPackage/hwmon-core"):hwmon_mk.index("endef", hwmon_mk.index("define KernelPackage/hwmon-core"))]
+    assert "kmod-i2c-core" not in hwmon_core
+
+    # firewall4 fullcone probe must only run when fullcone or fullcone6 is enabled.
+    fw4_patch = (ROOT / "package/network/config/firewall4/patches/001-firewall4-add-support-for-fullcone-nat.patch").read_text()
+    assert "if ((defs.fullcone || defs.fullcone6) && !nft_try_fullcone())" in fw4_patch
+    assert "delete defs.fullcone6;" in fw4_patch
+
+    # On-demand alias-loaded modules must not unconditionally autoload at boot.
+    for path, pkg, forbidden in (
+        ("package/network/utils/fullconenat-nft/Makefile", "KernelPackage/nft-fullcone", "AutoProbe,nft_fullcone"),
+        ("package/kernel/linux/modules/netfilter.mk", "KernelPackage/nf-flow", "AutoProbe,nf_flow_table"),
+        ("package/kernel/linux/modules/netfilter.mk", "KernelPackage/nft-offload", "AutoProbe,nf_flow_table_inet"),
+        ("package/kernel/linux/modules/netfilter.mk", "KernelPackage/nf-conntrack-netlink", "AutoProbe,nf_conntrack_netlink"),
+        ("package/kernel/linux/modules/netfilter.mk", "KernelPackage/nf-log", "AutoProbe,$(notdir $(NF_LOG-m))"),
+        ("package/kernel/linux/modules/netsupport.mk", "KernelPackage/sched-core", "AutoLoad,70, $(SCHED_MODULES_CORE)"),
+        ("package/kernel/linux/modules/netsupport.mk", "KernelPackage/ppp", "AutoProbe,ppp_async"),
+        ("package/kernel/linux/modules/netsupport.mk", "KernelPackage/mppe", "AutoProbe,ppp_mppe"),
+        ("package/kernel/linux/modules/netdevices.mk", "KernelPackage/macvlan", "AutoProbe,macvlan"),
+        ("package/kernel/linux/modules/lib.mk", "KernelPackage/lib-crc-ccitt", "AutoProbe,crc-ccitt"),
+    ):
+        txt = (ROOT / path).read_text()
+        start = txt.index(f"define {pkg}\n")
+        block = txt[start:txt.index("endef", start)]
+        assert forbidden not in block, (path, pkg, forbidden)
+
+    # KernelPackage/ppp must still autoload ppp_generic so /dev/ppp exists on non-PPPoE boards.
+    netsup = (ROOT / "package/kernel/linux/modules/netsupport.mk").read_text()
+    ppp_start = netsup.index("define KernelPackage/ppp\n")
+    ppp_block = netsup[ppp_start:netsup.index("endef", ppp_start)]
+    assert "AUTOLOAD:=$(call AutoProbe,ppp_generic)" in ppp_block
+
+    # nft-core and nft-nat must filter idle on-demand expression modules while keeping core fw4 modules.
+    nf_mk = (ROOT / "package/kernel/linux/modules/netfilter.mk").read_text()
+    for pkg, sample_mods, expected_kept, expected_dropped in (
+        (
+            "KernelPackage/nft-core",
+            "netfilter/nf_tables netfilter/nft_ct netfilter/nft_hash netfilter/nft_limit netfilter/nft_log "
+            "netfilter/nft_numgen netfilter/nft_quota netfilter/nft_redir netfilter/nft_reject "
+            "ipv4/netfilter/nft_reject_ipv4 ipv6/netfilter/nft_reject_ipv6 netfilter/nft_reject_inet",
+            ["nf_tables", "nft_ct", "nft_limit", "nft_redir", "nft_reject", "nft_reject_inet"],
+            ["nft_hash", "nft_log", "nft_numgen", "nft_quota", "nft_reject_ipv4", "nft_reject_ipv6"],
+        ),
+        (
+            "KernelPackage/nft-nat",
+            "netfilter/nft_nat netfilter/nft_chain_nat netfilter/nft_masq",
+            ["nft_chain_nat", "nft_masq"],
+            ["nft_nat"],
+        ),
+    ):
+        st = nf_mk.index(f"define {pkg}\n")
+        blk = nf_mk[st:nf_mk.index("endef", st)]
+        m = re.search(r"AUTOLOAD:=\$\(call AutoProbe,(.+)\)", blk)
+        assert m, f"Missing AutoProbe in {pkg}"
+        var_name = "NFT_CORE-m" if pkg.endswith("nft-core") else "NFT_NAT-m"
+        with tempfile.TemporaryDirectory(prefix="nft-autoload-test-") as tmp:
+            mk = Path(tmp) / "eval.mk"
+            mk.write_text(f"{var_name}:={sample_mods}\nall:\n\t@printf '%s' '{m.group(1)}'\n")
+            res = subprocess.run(["make", "-s", "-f", str(mk)], text=True, capture_output=True, check=True)
+            got = res.stdout.split()
+            assert got == expected_kept, (pkg, got, expected_kept)
+            for mod in expected_dropped:
+                assert mod not in got, (pkg, mod, got)
+
+    print("PASS SQM/kmod trim: Kconfig + package-pack.mk filter_deps, hwmon/fw4/ppp_generic, idle nft/sched/netfilter AUTOLOAD trim")
+
+
+def test_ecm_ipv6_fast_skip_and_defunct_sysctl():
+    p80 = (ROOT / "package/kernel/qca-nss-ecm/patches/0080-ecm-fast-skip-local-packets.patch").read_text()
+    assert "--- a/frontends/cmn/ecm_ipv4.c" in p80
+    assert "--- a/frontends/cmn/ecm_ipv6.c" in p80
+    assert "ECM_STATS_V6_EXCEPTION_LOCAL_PACKETS_IGNORED" in p80
+    assert "ECM_STATS_V6_EXCEPTION_BRIDGE_LOCAL_PACKETS_IGNORED" in p80
+
+    p81 = ROOT / "package/kernel/qca-nss-ecm/patches/0081-ecm-fix-defunct-by-iface-sysctl.patch"
+    assert p81.exists()
+
+    orig_iface = (
+        "/*\n"
+        " * ecm_interface_defunct_by_mac_address_read()\n"
+        " * \tRead function for defunct the ecm rules by mac address\n"
+        " */\n"
+        "static int ecm_interface_defunct_by_mac_address_read(void *buffer, size_t *lenp, loff_t *ppos)\n"
+        "{\n"
+        "\tsize_t bytes = 0;\n"
+        "\tchar *read_buf;\n"
+        "\tint len;\n"
+        "\n"
+        "\t/*\n"
+        "\t * +1 for the trailing '\\n' appended after the MAC string below;\n"
+        "\t * ECM_MAC_ADDR_STR_BUFF_SIZE only accounts for \"aa:bb:cc:dd:ee:ff\\0\".\n"
+        "\t */\n"
+        "\tread_buf = kzalloc((ECM_MAC_ADDR_STR_BUFF_SIZE + 1) * sizeof(char), GFP_KERNEL);\n"
+        "\tif (!read_buf) {\n"
+        "\t\tDEBUG_ERROR(\"Failed to allocate buffer for MAC address\\n\");\n"
+        "\t\treturn -ENOMEM;\n"
+        "\t}\n"
+        "\n"
+        "\tlen = scnprintf(read_buf, ECM_MAC_ADDR_STR_BUFF_SIZE, \"%pM\", ecm_interface_defunct_mac);\n"
+        "\tif (!len) {\n"
+        "\t\tDEBUG_ERROR(\"Failed to format MAC address\\n\");\n"
+        "\t\tkfree(read_buf);\n"
+        "\t\treturn -EINVAL;\n"
+        "\t}\n"
+        "\n"
+        "\tbytes += len;\n"
+        "\tlen = scnprintf(read_buf + bytes, 2, \"\\n\");\n"
+        "\tbytes += len;\n"
+        "\tbytes = memory_read_from_buffer(buffer, *lenp, ppos, read_buf, bytes);\n"
+        "\t*lenp = bytes;\n"
+        "\tkfree(read_buf);\n"
+        "\n"
+        "\treturn 0;\n"
+        "}\n"
+        "\n"
+        "/*\n"
+        " * ecm_interface_defunct_by_mac_address()\n"
+        " * \twrite function for defunct the ecm rules by mac address\n"
+        " */\n"
+        "static int ecm_interface_defunct_by_mac_address(int write, void *buffer, size_t *lenp, loff_t *ppos)\n"
+        "{\n"
+        "\tchar *buf;\n"
+        "\tint count;\n"
+        "\n"
+        "\tif (!write) {\n"
+        "\t\treturn ecm_interface_defunct_by_mac_address_read(buffer, lenp, ppos);\n"
+        "\t}\n"
+        "\n"
+        "\tbuf = kzalloc(ECM_MAC_ADDR_STR_BUFF_SIZE * sizeof(char), GFP_KERNEL);\n"
+        "\tif (!buf) {\n"
+        "\t\tDEBUG_ERROR(\"failed to allocate a buffer\\n\");\n"
+        "\t\treturn -ENOMEM;\n"
+        "\t}\n"
+        "\n"
+        "\tcount = *lenp;\n"
+        "\tif (count > (ECM_MAC_ADDR_STR_BUFF_SIZE * sizeof(char))) {\n"
+        "\t\tDEBUG_ERROR(\"maximum length supported is 18\\n\");\n"
+        "\t\tkfree(buf);\n"
+        "\t\treturn -EINVAL;\n"
+        "\t}\n"
+        "\n"
+        "\tmemcpy(buf, buffer, count);\n"
+        "\t*lenp = count;\n"
+        "\t*ppos += count;\n"
+        "\tbuf[count-1] = '\\0';\n"
+        "\n"
+        "\t/*\n"
+        "\t * Converting MAC addr given in char to integers\n"
+        "\t */\n"
+        "\tif (!mac_pton(buf, ecm_interface_defunct_mac)) {\n"
+        "\t\tDEBUG_ERROR(\"cannot parse mac address\\n\");\n"
+        "\t\tkfree(buf);\n"
+        "\t\treturn -EINVAL;\n"
+        "\t}\n"
+        "\n"
+        "\t/*\n"
+        "\t * Check for valid ether address\n"
+        "\t */\n"
+        "\tif (!is_valid_ether_addr(ecm_interface_defunct_mac)) {\n"
+        "\t\tDEBUG_ERROR(\"Mac address %pM is not valid\\n\", ecm_interface_defunct_mac);\n"
+        "\t\tkfree(buf);\n"
+        "\t\treturn -EINVAL;\n"
+        "\t}\n"
+        "\n"
+        "\t/*\n"
+        "\t * defunct the ecm rules corresponding to parse MAC\n"
+        "\t */\n"
+        "\tecm_interface_node_connections_defunct(ecm_interface_defunct_mac, ECM_DB_IP_VERSION_IGNORE);\n"
+        "\tkfree(buf);\n"
+        "\treturn 0;\n"
+        "}\n"
+        "\n"
+        "/*\n"
+        " * ecm_interface_defunct_by_iface_read()\n"
+        " * \tRead function for defunct the ecm rules by iface\n"
+        " */\n"
+        "static int ecm_interface_defunct_by_iface_read(void *buffer, size_t *lenp, loff_t *ppos)\n"
+        "{\n"
+        "\tsize_t bytes = 0;\n"
+        "\tchar *read_buf;\n"
+        "\tint len;\n"
+        "\n"
+        "\tread_buf = kzalloc(IFNAMSIZ * sizeof(char), GFP_KERNEL);\n"
+        "\tif (!read_buf) {\n"
+        "\t\tDEBUG_ERROR(\"Failed to allocate buffer for iface\\n\");\n"
+        "\t\treturn -ENOMEM;\n"
+        "\t}\n"
+        "\n"
+        "\tlen = scnprintf(read_buf, IFNAMSIZ, \"%s\", ecm_interface_defunct_iface);\n"
+        "\tif (!len) {\n"
+        "\t\tDEBUG_ERROR(\"Failed to format iface\\n\");\n"
+        "\t\tkfree(read_buf);\n"
+        "\t\treturn -EINVAL;\n"
+        "\t}\n"
+        "\n"
+        "\tbytes += len;\n"
+        "\tlen = scnprintf(read_buf + bytes, 4, \"\\n\");\n"
+        "\tbytes += len;\n"
+        "\tbytes = memory_read_from_buffer(buffer, *lenp, ppos, read_buf, bytes);\n"
+        "\t*lenp = bytes;\n"
+        "\tkfree(read_buf);\n"
+        "\n"
+        "\treturn 0;\n"
+        "}\n"
+        "\n"
+        "/*\n"
+        " * ecm_interface_defunct_by_iface()\n"
+        " * \twrite function for defunct the ecm rules by iface\n"
+        " */\n"
+        "static int ecm_interface_defunct_by_iface(int write, void *buffer, size_t *lenp, loff_t *ppos)\n"
+        "{\n"
+        "\tint count;\n"
+        "\tstruct net_device *dev;\n"
+        "\n"
+        "\tif (!write) {\n"
+        "\t\treturn ecm_interface_defunct_by_iface_read(buffer, lenp, ppos);\n"
+        "\t}\n"
+        "\n"
+        "\tcount = *lenp;\n"
+        "\tif (count > (IFNAMSIZ * sizeof(char))) {\n"
+        "\t\tDEBUG_ERROR(\"maximum length supported is 16\\n\");\n"
+        "\t\treturn -EINVAL;\n"
+        "\t}\n"
+        "\n"
+        "\tmemset(ecm_interface_defunct_iface, 0, IFNAMSIZ * sizeof(char));\n"
+        "\tmemcpy(ecm_interface_defunct_iface, buffer, count);\n"
+        "\t*ppos += count;\n"
+        "\tecm_interface_defunct_iface[count-1] = '\\0';\n"
+        "\n"
+        "\t/*\n"
+        "\t * Converting iface to dev\n"
+        "\t */\n"
+        "\tdev = dev_get_by_name(&init_net, ecm_interface_defunct_iface);\n"
+        "\tif (dev == NULL) {\n"
+        "\t\tDEBUG_ERROR(\"dev %s couldn't be found\\n\", ecm_interface_defunct_iface);\n"
+        "\t\treturn -ENODEV;\n"
+        "\t}\n"
+        "\n"
+        "\t/*\n"
+        "\t * defunct the ecm rules corresponding to dev\n"
+        "\t */\n"
+        "\tecm_interface_dev_defunct_connections(dev);\n"
+        "\tdev_put(dev);\n"
+        "\n"
+        "\treturn 0;\n"
+        "}\n"
+    )
+    with tempfile.TemporaryDirectory(prefix="ecm-0081-test-") as tmp:
+        tree = Path(tmp)
+        (tree / "ecm_interface.c").write_text("\n" * 10035 + orig_iface)
+        res = subprocess.run(["patch", "-p1", "--fuzz=0", "-i", str(p81)], cwd=tree, text=True, capture_output=True)
+        assert res.returncode == 0, (res.stdout, res.stderr)
+        patched_c = (tree / "ecm_interface.c").read_text().strip()
+        harness = r'''
+#include <assert.h>
+#include <ctype.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/types.h>
+#define IFNAMSIZ 16
+#define ETH_ALEN 6
+#define ECM_MAC_ADDR_STR_BUFF_SIZE 18
+#define ECM_DB_IP_VERSION_IGNORE 0
+typedef struct { int depth; } spinlock_t;
+static spinlock_t ecm_interface_lock;
+static void spin_lock_bh(spinlock_t *l) { assert(l->depth == 0); l->depth++; }
+static void spin_unlock_bh(spinlock_t *l) { assert(l->depth == 1); l->depth--; }
+struct net { int dummy; };
+struct net_device { char name[IFNAMSIZ]; int refs; int defunct_calls; };
+static struct net init_net;
+static struct net_device devs[] = {
+    { .name = "eth1", .refs = 1 },
+    { .name = "123456789012345", .refs = 1 },
+};
+static char ecm_interface_defunct_iface[IFNAMSIZ];
+static uint8_t ecm_interface_defunct_mac[ETH_ALEN];
+static uint8_t last_defunct_mac[ETH_ALEN];
+static int mac_defunct_calls;
+static int err_logs;
+#define DEBUG_ERROR(...) (++err_logs)
+static int scnprintf(char *buf, size_t size, const char *fmt, ...) {
+    if (!size) return 0;
+    va_list ap;
+    va_start(ap, fmt);
+    int n;
+    if (!strcmp(fmt, "%pM\n")) {
+        const uint8_t *m = va_arg(ap, const uint8_t *);
+        n = snprintf(buf, size, "%02x:%02x:%02x:%02x:%02x:%02x\n", m[0], m[1], m[2], m[3], m[4], m[5]);
+    } else {
+        n = vsnprintf(buf, size, fmt, ap);
+    }
+    va_end(ap);
+    return n >= (int)size ? (int)size - 1 : n;
+}
+static ssize_t memory_read_from_buffer(void *to, size_t count, loff_t *ppos, const void *from, size_t available) {
+    if (*ppos < 0) return -EINVAL;
+    if ((size_t)*ppos >= available) return 0;
+    size_t rem = available - (size_t)*ppos;
+    if (count > rem) count = rem;
+    memcpy(to, (const char *)from + *ppos, count);
+    *ppos += count;
+    return (ssize_t)count;
+}
+static int hexval(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+static bool mac_pton(const char *s, uint8_t *mac) {
+    if (strlen(s) < 17) return false;
+    for (int i = 0; i < 6; i++) {
+        int hi = hexval(s[i * 3]), lo = hexval(s[i * 3 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        if (i < 5 && s[i * 3 + 2] != ':') return false;
+        mac[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return true;
+}
+static bool is_valid_ether_addr(const uint8_t *addr) {
+    if (addr[0] & 1) return false;
+    return (addr[0] | addr[1] | addr[2] | addr[3] | addr[4] | addr[5]) != 0;
+}
+static void ecm_interface_node_connections_defunct(uint8_t *mac, int ip_ver) {
+    (void)ip_ver;
+    memcpy(last_defunct_mac, mac, ETH_ALEN);
+    mac_defunct_calls++;
+}
+static struct net_device *dev_get_by_name(struct net *net, const char *name) {
+    (void)net;
+    for (size_t i = 0; i < sizeof(devs)/sizeof(devs[0]); i++) {
+        if (!strcmp(devs[i].name, name)) { devs[i].refs++; return &devs[i]; }
+    }
+    return NULL;
+}
+static void dev_put(struct net_device *d) { assert(d->refs > 1); d->refs--; }
+static void ecm_interface_dev_defunct_connections(struct net_device *d) { d->defunct_calls++; }
+'''
+        main = r'''
+int main(void) {
+    char out[32];
+    size_t len;
+    loff_t pos;
+
+    /* === defunct_by_iface === */
+    /* 1. Initial read when empty must succeed with "\n" and zero DEBUG_ERROR logs (fixes sysctl -a spam). */
+    memset(out, 0x5a, sizeof(out));
+    len = sizeof(out); pos = 0; err_logs = 0;
+    assert(ecm_interface_defunct_by_iface(0, out, &len, &pos) == 0);
+    assert(len == 1 && out[0] == '\n' && pos == 1 && err_logs == 0);
+    len = sizeof(out);
+    assert(ecm_interface_defunct_by_iface(0, out, &len, &pos) == 0 && len == 0);
+    /* Negative *ppos must propagate -EINVAL instead of wrapping to huge size_t. */
+    len = sizeof(out); pos = -1;
+    assert(ecm_interface_defunct_by_iface(0, out, &len, &pos) == -EINVAL);
+
+    /* 2. Zero-length, newline-only, and embedded-NUL writes must fail with -EINVAL (no [-1] OOB underflow). */
+    len = 0; pos = 0;
+    assert(ecm_interface_defunct_by_iface(1, "", &len, &pos) == -EINVAL);
+    len = 1; pos = 0;
+    assert(ecm_interface_defunct_by_iface(1, "\n", &len, &pos) == -EINVAL);
+    len = 2; pos = 0;
+    assert(ecm_interface_defunct_by_iface(1, "\r\n", &len, &pos) == -EINVAL);
+    len = 6; pos = 0;
+    assert(ecm_interface_defunct_by_iface(1, "eth1\0x", &len, &pos) == -EINVAL);
+
+    /* 3. Write without trailing newline must NOT truncate the last char ("eth1" -> "eth1"). */
+    len = 4; pos = 0;
+    assert(ecm_interface_defunct_by_iface(1, "eth1", &len, &pos) == 0);
+    assert(devs[0].defunct_calls == 1 && devs[0].refs == 1 && pos == 4);
+    assert(!strcmp(ecm_interface_defunct_iface, "eth1"));
+
+    /* 4. Max-length IFNAMSIZ-1 (15 chars) with \n and \r\n: write & readback with zero ASan OOB. */
+    len = 16; pos = 0;
+    assert(ecm_interface_defunct_by_iface(1, "123456789012345\n", &len, &pos) == 0);
+    assert(devs[1].defunct_calls == 1 && devs[1].refs == 1 && pos == 16);
+    len = 17; pos = 0;
+    assert(ecm_interface_defunct_by_iface(1, "123456789012345\r\n", &len, &pos) == 0);
+    assert(devs[1].defunct_calls == 2 && devs[1].refs == 1 && pos == 17);
+    len = sizeof(out); pos = 0;
+    assert(ecm_interface_defunct_by_iface(0, out, &len, &pos) == 0);
+    assert(len == 16 && !memcmp(out, "123456789012345\n", 16));
+
+    /* 5. Overlong 16-char name (no NUL room) and 18-byte input must be rejected without clobbering saved name. */
+    len = 16; pos = 0;
+    assert(ecm_interface_defunct_by_iface(1, "1234567890123456", &len, &pos) == -EINVAL);
+    len = 18; pos = 0;
+    assert(ecm_interface_defunct_by_iface(1, "123456789012345678", &len, &pos) == -EINVAL);
+    assert(!strcmp(ecm_interface_defunct_iface, "123456789012345"));
+
+    /* 6. Nonexistent interface returns -ENODEV without clobbering saved name or advancing pos. */
+    len = 7; pos = 0;
+    assert(ecm_interface_defunct_by_iface(1, "bogus0\n", &len, &pos) == -ENODEV);
+    assert(pos == 0 && !strcmp(ecm_interface_defunct_iface, "123456789012345"));
+
+    /* === defunct_by_mac === */
+    /* 7. Initial read formats 00:00:00:00:00:00\n and negative *ppos returns -EINVAL. */
+    len = sizeof(out); pos = 0;
+    assert(ecm_interface_defunct_by_mac_address(0, out, &len, &pos) == 0);
+    assert(len == 18 && !memcmp(out, "00:00:00:00:00:00\n", 18));
+    len = sizeof(out); pos = -1;
+    assert(ecm_interface_defunct_by_mac_address(0, out, &len, &pos) == -EINVAL);
+
+    /* 8. Zero-length, newline-only, trailing-junk, and overlong MAC writes fail cleanly (no buf[-1] OOB). */
+    len = 0; pos = 0;
+    assert(ecm_interface_defunct_by_mac_address(1, "", &len, &pos) == -EINVAL);
+    len = 1; pos = 0;
+    assert(ecm_interface_defunct_by_mac_address(1, "\n", &len, &pos) == -EINVAL);
+    len = 18; pos = 0;
+    assert(ecm_interface_defunct_by_mac_address(1, "00:03:7F:DE:5C:78X", &len, &pos) == -EINVAL);
+    len = 20; pos = 0;
+    assert(ecm_interface_defunct_by_mac_address(1, "00:03:7F:DE:5C:78\r\n!", &len, &pos) == -EINVAL);
+
+    /* 9. Newline-less 17-char MAC, LF 18-char MAC, and CRLF 19-char MAC all succeed without truncation. */
+    len = 17; pos = 0;
+    assert(ecm_interface_defunct_by_mac_address(1, "00:03:7F:DE:5C:78", &len, &pos) == 0);
+    assert(mac_defunct_calls == 1 && pos == 17);
+    len = 18; pos = 0;
+    assert(ecm_interface_defunct_by_mac_address(1, "02:11:22:33:44:55\n", &len, &pos) == 0);
+    assert(mac_defunct_calls == 2 && pos == 18);
+    len = 19; pos = 0;
+    assert(ecm_interface_defunct_by_mac_address(1, "02:aa:bb:cc:dd:ee\r\n", &len, &pos) == 0);
+    assert(mac_defunct_calls == 3 && pos == 19);
+    len = sizeof(out); pos = 0;
+    assert(ecm_interface_defunct_by_mac_address(0, out, &len, &pos) == 0);
+    assert(len == 18 && !memcmp(out, "02:aa:bb:cc:dd:ee\n", 18));
+
+    /* 10. Invalid zero/multicast MAC fails without clobbering saved MAC. */
+    len = 18; pos = 0;
+    assert(ecm_interface_defunct_by_mac_address(1, "00:00:00:00:00:00\n", &len, &pos) == -EINVAL);
+    len = 18; pos = 0;
+    assert(ecm_interface_defunct_by_mac_address(1, "01:00:5e:00:00:01\n", &len, &pos) == -EINVAL);
+    len = sizeof(out); pos = 0;
+    assert(ecm_interface_defunct_by_mac_address(0, out, &len, &pos) == 0);
+    assert(len == 18 && !memcmp(out, "02:aa:bb:cc:dd:ee\n", 18));
+    assert(ecm_interface_lock.depth == 0);
+    return 0;
+}
+'''
+        src = tree / "test.c"
+        exe = tree / "test"
+        src.write_text(harness + patched_c + "\n" + main)
+        subprocess.run(
+            ["cc", "-std=gnu11", "-Wall", "-Werror", "-fsanitize=address,undefined", str(src), "-o", str(exe)],
+            check=True,
+        )
+        subprocess.run([str(exe)], check=True)
+    print("PASS ECM 0080 (IPv4+IPv6 local fast-skip) & 0081 (defunct_by_iface + defunct_by_mac locking/OOB/error fixes under ASan/UBSan)")
+
+
+def test_nss_drv_zerocopy_reuse_flag():
+    p225 = ROOT / "package/kernel/qca-nss-drv/patches/0225-nss_core-check-shinfo-flags-for-zerocopy-reuse.patch"
+    assert p225.exists()
+    orig_snippet = (
+        "static inline bool nss_core_skb_can_reuse(struct sk_buff *nbuf)\n"
+        "{\n"
+        "#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0))\n"
+        "\tif (unlikely(skb_shinfo(nbuf)->tx_flags & SKBTX_DEV_ZEROCOPY))\n"
+        "\t\treturn false;\n"
+        "#else\n"
+        "\tif (unlikely(skb_shinfo(nbuf)->tx_flags & SKBFL_ZEROCOPY_ENABLE))\n"
+        "\t\treturn false;\n"
+        "#endif\n"
+        "\n"
+        "\treturn true;\n"
+        "}\n"
+    )
+    with tempfile.TemporaryDirectory(prefix="nss-0225-test-") as tmp:
+        tree = Path(tmp)
+        (tree / "nss_core.c").write_text("\n" * 2875 + orig_snippet)
+        res = subprocess.run(["patch", "-p1", "--fuzz=0", "-i", str(p225)], cwd=tree, text=True, capture_output=True)
+        assert res.returncode == 0, (res.stdout, res.stderr)
+        patched = (tree / "nss_core.c").read_text().strip()
+        harness = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#define KERNEL_VERSION(a,b,c) (((a)<<16)+((b)<<8)+(c))
+#define LINUX_VERSION_CODE KERNEL_VERSION(6, 18, 60)
+#define CONFIG_PAGE_POOL 1
+#define unlikely(x) (x)
+#define SKBTX_HW_TSTAMP (1U << 0)
+#define SKBTX_DEV_ZEROCOPY (1U << 3)
+#define SKBFL_ZEROCOPY_ENABLE (1U << 0)
+struct skb_shared_info { uint8_t tx_flags; uint8_t flags; };
+struct sk_buff { uint8_t pp_recycle; struct skb_shared_info sh; };
+static struct skb_shared_info *skb_shinfo(struct sk_buff *s) { return &s->sh; }
+'''
+        main = r'''
+int main(void) {
+    struct sk_buff normal = {0};
+    struct sk_buff zerocopy = { .sh.flags = SKBFL_ZEROCOPY_ENABLE };
+    struct sk_buff hw_tstamp = { .sh.tx_flags = SKBTX_HW_TSTAMP };
+    struct sk_buff page_pool = { .pp_recycle = 1 };
+    assert(nss_core_skb_can_reuse(&normal) == true);
+    assert(nss_core_skb_can_reuse(&zerocopy) == false);
+    assert(nss_core_skb_can_reuse(&hw_tstamp) == true);
+    assert(nss_core_skb_can_reuse(&page_pool) == false);
+    return 0;
+}
+'''
+        src = tree / "test.c"
+        exe = tree / "test"
+        src.write_text(harness + patched + "\n" + main)
+        subprocess.run(
+            ["cc", "-std=gnu11", "-Wall", "-Werror", "-fsanitize=address,undefined", str(src), "-o", str(exe)],
+            check=True,
+        )
+        subprocess.run([str(exe)], check=True)
+    print("PASS qca-nss-drv 0225: SKBFL_ZEROCOPY_ENABLE checks shinfo->flags + rejects pp_recycle under ASan/UBSan")
+
+
+if __name__ == "__main__":
+    test_ecm_256m_profile_makefile()
+    test_profile_and_kconfig_merge()
+    test_ax3000_irq_affinity()
+    test_zram_uci_defaults()
+    test_nss_wifi_rps_and_ecm_ipv6_defaults()
+    test_ath11k_skip_empty_threaded_napi_patch()
+    test_sysctl_conf_syntax()
+    test_ath11k_nss_rx_buffer_2048()
+    test_sqm_and_module_trim()
+    test_ecm_ipv6_fast_skip_and_defunct_sysctl()
+    test_nss_drv_zerocopy_reuse_flag()

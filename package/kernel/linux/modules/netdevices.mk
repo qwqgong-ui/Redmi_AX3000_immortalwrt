@@ -1702,7 +1702,7 @@ define KernelPackage/macvlan
   TITLE:=MAC-VLAN support
   KCONFIG:=CONFIG_MACVLAN
   FILES:=$(LINUX_DIR)/drivers/net/macvlan.ko
-  AUTOLOAD:=$(call AutoProbe,macvlan)
+  # Loaded on demand via rtnl-link-macvlan alias.
 endef
 
 define KernelPackage/macvlan/description

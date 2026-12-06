@@ -218,44 +218,83 @@ def test_rx(backports):
     ath = backports / "drivers/net/wireless/ath/ath11k"
     text = (ath / "dp_rx.c").read_text()
     body = function(text, "ath11k_dp_rxdma_ring_sel_config")
-    size = re.search(r"(?m)^#define ATH11K_DP_RXDMA_NSS_REFILL_RING_SIZE\s+(\d+)",
-                     (ath / "hw.h").read_text())
-    assert size, "review the small-memory NSS buffer definition"
-    harness = LIST + f"\n#define DP_RXDMA_NSS_REFILL_RING_SIZE {size.group(1)}\n" + r'''
+    core_text = (ath / "core.c").read_text()
+    profiles = []
+    for match in re.finditer(
+        r"\[(ATH11K_MEM_PROFILE_\w+)\]\s*=\s*\{(.*?)\n\t\},",
+        core_text,
+        re.S,
+    ):
+        name, block = match.group(1), match.group(2)
+        refill = re.search(r"\.rxdma_refill_ring_size\s*=\s*(\d+)", block)
+        nss_refill = re.search(r"\.rxdma_nss_refill_ring_size\s*=\s*(\d+)", block)
+        compact = re.search(r"\.compact_rx_desc\s*=\s*(true|false)", block)
+        assert refill and nss_refill and compact, f"incomplete mem profile {name}"
+        profiles.append((name, int(refill.group(1)), int(nss_refill.group(1)), compact.group(1)))
+    assert len(profiles) >= 3, "review runtime ath11k_mem_profile_params definitions"
+    profile_inits = ",\n ".join(
+        f'{{"{name}", {refill}U, {nss_refill}U, {compact}}}'
+        for name, refill, nss_refill, compact in profiles
+    )
+    harness = LIST + r'''
 #define DP_RX_BUFFER_SIZE 2048
-#define DP_RXDMA_REFILL_RING_SIZE 512
+#define DP_RXDMA_REFILL_RING_SIZE(ab) ((ab)->mem_profile->rxdma_refill_ring_size)
+#define DP_RXDMA_NSS_REFILL_RING_SIZE(ab) ((ab)->mem_profile->rxdma_nss_refill_ring_size)
 #define HAL_RXDMA_BUF 1
 #define HTT_RX_RXDMA_FILTER_TLV_FLAGS_BUF_RING 1
 #define HTT_RX_FP_CTRL_PKT_FILTER_TLV_FLAGS2_BAR 2
 #define HTT_RX_FP_DATA_PKT_FILTER_TLV_FLASG3_MCAST 4
 #define HTT_RX_FP_DATA_PKT_FILTER_TLV_FLASG3_UCAST 8
 struct htt_rx_ring_tlv_filter { unsigned int rx_filter,pkt_filter_flags2,pkt_filter_flags3; bool offset_valid; unsigned int rx_packet_offset,rx_header_offset; };
-struct ath11k_base { struct { unsigned int hal_desc_sz; } hw_params; struct { bool enabled; } nss; };
+struct ath11k_mem_profile_params { const char *name; unsigned int rxdma_refill_ring_size, rxdma_nss_refill_ring_size; bool compact_rx_desc; };
+struct ath11k_base { struct { unsigned int hal_desc_sz; } hw_params; struct { bool enabled; } nss; const struct ath11k_mem_profile_params *mem_profile; bool compact_rx_desc; };
 struct ath11k_pdev_dp { struct { struct { int ring_id; } refill_buf_ring; } rx_refill_buf_ring; int mac_id; };
 struct ath11k { struct ath11k_base *ab; struct ath11k_pdev_dp dp; };
-static unsigned int bytes; static int setup_result;
+static unsigned int bytes, calls; static int setup_result;
 static void ath11k_dp_get_rx_header_offset(struct ath11k_base *a,struct htt_rx_ring_tlv_filter *f) {}
 static int ath11k_dp_tx_htt_rx_filter_setup(struct ath11k_base *a,int r,int m,int type,unsigned int n,struct htt_rx_ring_tlv_filter *f) {
- assert(f->offset_valid && f->rx_packet_offset==a->hw_params.hal_desc_sz); bytes=n; return setup_result;
+ assert(f->offset_valid && f->rx_packet_offset==a->hw_params.hal_desc_sz); bytes=n; calls++; return setup_result;
 }
 '''
-    main = r'''
-int main(void) {
- struct ath11k_base ab={0}; struct ath11k ar={.ab=&ab};
- for(unsigned int tlv=256;tlv<=384;tlv+=128) {
- ab.hw_params.hal_desc_sz=tlv; ab.nss.enabled=false;
- assert(!ath11k_dp_rxdma_ring_sel_config(&ar) && bytes==2048 && bytes!=DP_RXDMA_REFILL_RING_SIZE);
- ab.nss.enabled=true; assert(!ath11k_dp_rxdma_ring_sel_config(&ar));
- assert(bytes==DP_RXDMA_NSS_REFILL_RING_SIZE && bytes<=2048);
- /* Real TLVs plus rounded pad, native Wi-Fi, mesh, SNAP and 1500 payload. */
- assert(bytes>=tlv+4+30+18+8+1500);
- }
+    main = f'''
+int main(void) {{
+ static const struct ath11k_mem_profile_params profiles[] = {{
+ {profile_inits}
+ }};
+ struct ath11k_base ab={{0}}; struct ath11k ar={{.ab=&ab}};
+ for (size_t p = 0; p < sizeof(profiles)/sizeof(profiles[0]); p++) {{
+  ab.mem_profile = &profiles[p];
+  ab.compact_rx_desc = profiles[p].compact_rx_desc;
+  /* Every profile must fit 384-byte TLV plus pad, native Wi-Fi, mesh, SNAP and 1500 payload within 2K. */
+  assert(profiles[p].rxdma_nss_refill_ring_size >= 384+4+30+18+8+1500 &&
+         profiles[p].rxdma_nss_refill_ring_size <= 2048);
+  for(unsigned int tlv=256;tlv<=384;tlv+=128) {{
+   ab.hw_params.hal_desc_sz=tlv;
+   calls=0; bytes=0; ab.nss.enabled=false;
+   assert(!ath11k_dp_rxdma_ring_sel_config(&ar));
+   if (!ab.compact_rx_desc) {{
+    assert(calls==0);
+   }} else {{
+    assert(calls==1 && bytes==2048);
+   }}
+   calls=0; bytes=0; ab.nss.enabled=true;
+   assert(!ath11k_dp_rxdma_ring_sel_config(&ar));
+   if (!ab.compact_rx_desc) {{
+    assert(calls==0);
+   }} else {{
+    assert(calls==1 && bytes==profiles[p].rxdma_nss_refill_ring_size && bytes<=2048);
+    assert(bytes>=tlv+4+30+18+8+1500);
+   }}
+  }}
+ }}
+ ab.mem_profile = &profiles[sizeof(profiles)/sizeof(profiles[0]) - 1];
+ ab.compact_rx_desc = true; ab.hw_params.hal_desc_sz = 384;
  ab.nss.enabled=false; setup_result=-ETIMEDOUT;
  assert(ath11k_dp_rxdma_ring_sel_config(&ar)==-ETIMEDOUT && bytes==2048);
  return 0;
-}
+}}
 '''
-    c_test("host RX bytes, 256/384-byte NSS TLVs, full MTU capacity and error propagation", harness + body + main)
+    c_test("host RX bytes, 256/384-byte NSS TLVs, full MTU capacity across runtime profiles and error propagation", harness + body + main)
 
 
 def test_bridge(clients):

@@ -12,7 +12,7 @@ define KernelPackage/lib-crc-ccitt
   TITLE:=CRC-CCITT support
   KCONFIG:=CONFIG_CRC_CCITT
   FILES:=$(LINUX_DIR)/lib/crc/crc-ccitt.ko
-  AUTOLOAD:=$(call AutoProbe,crc-ccitt)
+  # Loaded on demand as a module dependency (e.g. ppp_async).
 endef
 
 define KernelPackage/lib-crc-ccitt/description

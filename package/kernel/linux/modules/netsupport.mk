@@ -572,7 +572,8 @@ define KernelPackage/ppp
   FILES:= \
 	$(LINUX_DIR)/drivers/net/ppp/ppp_async.ko \
 	$(LINUX_DIR)/drivers/net/ppp/ppp_generic.ko
-  AUTOLOAD:=$(call AutoProbe,ppp_async)
+  # Keep /dev/ppp available for serial/L2TP/manual pppd; ppp_async loads on demand via tty-ldisc-3.
+  AUTOLOAD:=$(call AutoProbe,ppp_generic)
 endef
 
 define KernelPackage/ppp/description
@@ -695,7 +696,7 @@ define KernelPackage/mppe
   DEPENDS:=kmod-ppp +kmod-crypto-sha1
   KCONFIG:=CONFIG_PPP_MPPE
   FILES:=$(LINUX_DIR)/drivers/net/ppp/ppp_mppe.ko
-  AUTOLOAD:=$(call AutoProbe,ppp_mppe)
+  # Loaded on demand via ppp-compress-18 alias and ppp.sh modprobe.
 endef
 
 define KernelPackage/mppe/description
@@ -731,7 +732,7 @@ define KernelPackage/sched-core
 	CONFIG_NET_EMATCH=y \
 	CONFIG_NET_EMATCH_U32
   FILES:=$(SCHED_FILES_CORE)
-  AUTOLOAD:=$(call AutoLoad,70, $(SCHED_MODULES_CORE))
+  # Loaded on demand by net/sched via net-sch-*/net-cls-*/net-act-*/ematch-kind-* aliases.
 endef
 
 define KernelPackage/sched-core/description

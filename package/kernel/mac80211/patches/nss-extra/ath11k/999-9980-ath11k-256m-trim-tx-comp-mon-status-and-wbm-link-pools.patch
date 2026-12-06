@@ -28,7 +28,7 @@ status ring starvation.
  		.nss_rx_swdesc = 1536,
 @@ -116,7 +116,7 @@
  		.rxdma_refill_ring_size = 2048,
- 		.rxdma_nss_refill_ring_size = 1816,
+ 		.rxdma_nss_refill_ring_size = 2048,
  		.rxdma_err_dst_ring_size = 128,
 -		.rxdma_mon_status_ring_size = 512,
 +		.rxdma_mon_status_ring_size = 256,

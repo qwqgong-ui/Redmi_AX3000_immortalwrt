@@ -11,7 +11,7 @@ include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=fullconenat-nft
-PKG_RELEASE:=4
+PKG_RELEASE:=5
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/fullcone-nat-nftables/nft-fullcone.git
@@ -32,7 +32,7 @@ define KernelPackage/nft-fullcone
   FILES:= $(PKG_BUILD_DIR)/src/nft_fullcone.ko
   KCONFIG:= \
     CONFIG_NF_CONNTRACK_EVENTS=y
-  AUTOLOAD:=$(call AutoProbe,nft_fullcone)
+  # Loaded on demand by nf_tables via MODULE_ALIAS("nft-expr-fullcone").
 endef
 
 define KernelPackage/nft-fullcone/Description

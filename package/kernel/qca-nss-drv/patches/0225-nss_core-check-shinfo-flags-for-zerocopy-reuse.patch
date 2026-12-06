@@ -1,0 +1,36 @@
+Subject: [PATCH] nss_core: check shinfo.flags for zerocopy and reject page_pool skbs on reuse
+
+Two Linux 6.6+ skb reuse safety bugs exist in nss_core_skb_can_reuse():
+
+1. Zerocopy flags moved from skb_shared_info.tx_flags (SKBTX_DEV_ZEROCOPY)
+   to skb_shared_info.flags (SKBFL_ZEROCOPY_ENABLE). nss_core_skb_can_reuse()
+   updated the bitmask constant to SKBFL_ZEROCOPY_ENABLE but kept testing
+   skb_shinfo(nbuf)->tx_flags, which fails to exclude zerocopy skbs from NSS
+   buffer reuse and misinterprets SKBTX_HW_TSTAMP (bit 0 of tx_flags) as
+   zerocopy.
+
+2. nss_skb_reuse() zeroes struct sk_buff up to offsetof(struct sk_buff, tail)
+   and only restores head_frag, wiping nbuf->pp_recycle. If a page_pool-backed
+   skb (e.g. from host-mode stmmac RX) is recycled into the NSS empty-buffer
+   pool, clearing pp_recycle corrupts page_pool accounting and prevents
+   page_pool teardown on interface down.
+
+Check skb_shinfo(nbuf)->flags & SKBFL_ZEROCOPY_ENABLE on Linux >= 6.6 and
+reject nbuf->pp_recycle skbs when CONFIG_PAGE_POOL is enabled.
+
+--- a/nss_core.c
++++ b/nss_core.c
+@@ -2880,7 +2880,12 @@ static inline bool nss_core_skb_can_reus
+ 	if (unlikely(skb_shinfo(nbuf)->tx_flags & SKBTX_DEV_ZEROCOPY))
+ 		return false;
+ #else
+-	if (unlikely(skb_shinfo(nbuf)->tx_flags & SKBFL_ZEROCOPY_ENABLE))
++	if (unlikely(skb_shinfo(nbuf)->flags & SKBFL_ZEROCOPY_ENABLE))
++		return false;
++#endif
++
++#ifdef CONFIG_PAGE_POOL
++	if (unlikely(nbuf->pp_recycle))
+ 		return false;
+ #endif
+ 

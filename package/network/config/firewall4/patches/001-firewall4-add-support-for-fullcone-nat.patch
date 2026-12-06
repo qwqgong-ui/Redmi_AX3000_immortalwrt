@@ -176,19 +176,20 @@ Renew: ZiMing Mo <msylgj@immortalwrt.org>
  			input: [ "policy", "drop" ],
  			output: [ "policy", "drop" ],
  			forward: [ "policy", "drop" ],
-@@ -2054,6 +2105,11 @@ return {
+@@ -2054,6 +2105,12 @@ return {
  
  		delete defs.syn_flood;
  
-+		if (!nft_try_fullcone()) {
++		if ((defs.fullcone || defs.fullcone6) && !nft_try_fullcone()) {
 +			delete defs.fullcone;
++			delete defs.fullcone6;
 +			warn("nft_try_fullcone failed, disable fullcone globally\n");
 +		}
 +
  		this.state.defaults = defs;
  	},
  
-@@ -2299,10 +2355,23 @@ return {
+@@ -2299,10 +2356,23 @@ return {
  		zone.related_subnets = related_subnets;
  		zone.related_physdevs = related_physdevs;
  

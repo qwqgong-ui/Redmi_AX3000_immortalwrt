@@ -1,0 +1,41 @@
+Subject: [PATCH] ath11k: skip threaded NAPI kthreads for empty IRQ groups
+
+When NSS offload is active, ath11k offloads TCL completion, REO
+destination, error, exception, and host2rxdma rings to the NSS firmware,
+leaving most external IRQ groups with irq_grp->num_irq == 0 (8 of 11 on
+IPQ5018 AHB, where rxdma2host, rx_mon_status, and reo_status remain active,
+and 10 of 11 on QCN6122 hybrid/PCIC).
+
+999-800-ath11k-Add-threaded-napi.patch calls dev_set_threaded() on every
+group unconditionally, spawning 18 idle napi/ath11k_* kernel threads that
+never receive an interrupt while permanently pinning ~360 KiB of
+unswappable 16 KiB VMAP stacks and task_structs on 256 MiB boards.
+
+Only enable threaded NAPI when irq_grp->num_irq is non-zero, while
+preserving napi_enable() and irq_grp->napi_enabled tracking so crash
+recovery and teardown remain invariant.
+
+--- a/drivers/net/wireless/ath/ath11k/ahb.c
++++ b/drivers/net/wireless/ath/ath11k/ahb.c
+@@ -391,7 +391,8 @@ static void ath11k_ahb_ext_irq_enable(struct ath11k_base *ab)
+ 		struct ath11k_ext_irq_grp *irq_grp = &ab->ext_irq_grp[i];
+ 
+ 		if (!irq_grp->napi_enabled) {
+-			dev_set_threaded(irq_grp->napi_ndev, NETDEV_NAPI_THREADED_ENABLED);
++			if (irq_grp->num_irq)
++				dev_set_threaded(irq_grp->napi_ndev, NETDEV_NAPI_THREADED_ENABLED);
+ 			napi_enable(&irq_grp->napi);
+ 			irq_grp->napi_enabled = true;
+ 		}
+--- a/drivers/net/wireless/ath/ath11k/pcic.c
++++ b/drivers/net/wireless/ath/ath11k/pcic.c
+@@ -506,7 +506,8 @@ void ath11k_pcic_ext_irq_enable(struct ath11k_base *ab)
+ 		struct ath11k_ext_irq_grp *irq_grp = &ab->ext_irq_grp[i];
+ 
+ 		if (!irq_grp->napi_enabled) {
+-			dev_set_threaded(irq_grp->napi_ndev, NETDEV_NAPI_THREADED_ENABLED);
++			if (irq_grp->num_irq)
++				dev_set_threaded(irq_grp->napi_ndev, NETDEV_NAPI_THREADED_ENABLED);
+ 			napi_enable(&irq_grp->napi);
+ 			irq_grp->napi_enabled = true;
+ 		}

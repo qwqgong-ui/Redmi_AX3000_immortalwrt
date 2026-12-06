@@ -1,0 +1,256 @@
+Subject: [PATCH] ecm_interface: fix defunct_by_iface and defunct_by_mac sysctl reads, OOB writes, and races
+
+Reading /proc/sys/net/ecm/defunct_by_iface before any write (e.g. during
+`sysctl -a`) fails with -EINVAL and logs:
+  ecm_interface_defunct_by_iface_read:10148:Failed to format iface
+because ecm_interface_defunct_iface starts empty and scnprintf() returns 0.
+
+In addition, multiple memory-safety and concurrency bugs exist in both
+defunct_by_iface and its sibling defunct_by_mac sysctl handlers:
+1. ecm_interface_defunct_by_iface_read() allocates IFNAMSIZ (16) bytes and
+   then calls scnprintf(read_buf + bytes, 4, "\n"), writing 1 byte past the
+   kmalloc-16 buffer when strlen(iface) == IFNAMSIZ - 1 (15).
+2. Both ecm_interface_defunct_by_iface() and ecm_interface_defunct_by_mac_address()
+   blindly execute buf[count - 1] = '\0', causing a 1-byte underflow OOB write
+   on 0-byte writes and truncating the last character on newline-less inputs.
+3. ecm_interface_defunct_by_mac_address() writes directly into the global
+   ecm_interface_defunct_mac before is_valid_ether_addr(), clobbering the
+   saved MAC on invalid input, and both handlers read/write the shared static
+   buffers without ecm_interface_lock or checking negative ssize_t errors from
+   memory_read_from_buffer().
+
+Fix both handlers: snapshot/update shared state under ecm_interface_lock,
+format into properly sized stack buffers, propagate negative errors from
+memory_read_from_buffer(), validate write lengths and strip optional CR/LF
+in local staging buffers before lookup/validation, and only update saved
+state and *ppos on success.
+
+--- a/ecm_interface.c
++++ b/ecm_interface.c
+@@ -10039,160 +10039,154 @@
+  */
+ static int ecm_interface_defunct_by_mac_address_read(void *buffer, size_t *lenp, loff_t *ppos)
+ {
+-	size_t bytes = 0;
+-	char *read_buf;
+-	int len;
++	char read_buf[ECM_MAC_ADDR_STR_BUFF_SIZE + 2];
++	uint8_t mac[ETH_ALEN];
++	size_t bytes;
++	ssize_t ret;
+ 
+-	/*
+-	 * +1 for the trailing '\n' appended after the MAC string below;
+-	 * ECM_MAC_ADDR_STR_BUFF_SIZE only accounts for "aa:bb:cc:dd:ee:ff\0".
+-	 */
+-	read_buf = kzalloc((ECM_MAC_ADDR_STR_BUFF_SIZE + 1) * sizeof(char), GFP_KERNEL);
+-	if (!read_buf) {
+-		DEBUG_ERROR("Failed to allocate buffer for MAC address\n");
+-		return -ENOMEM;
+-	}
++	spin_lock_bh(&ecm_interface_lock);
++	memcpy(mac, ecm_interface_defunct_mac, sizeof(mac));
++	spin_unlock_bh(&ecm_interface_lock);
+ 
+-	len = scnprintf(read_buf, ECM_MAC_ADDR_STR_BUFF_SIZE, "%pM", ecm_interface_defunct_mac);
+-	if (!len) {
+-		DEBUG_ERROR("Failed to format MAC address\n");
+-		kfree(read_buf);
+-		return -EINVAL;
++	bytes = scnprintf(read_buf, sizeof(read_buf), "%pM\n", mac);
++	ret = memory_read_from_buffer(buffer, *lenp, ppos, read_buf, bytes);
++	if (ret < 0) {
++		return ret;
+ 	}
+-
+-	bytes += len;
+-	len = scnprintf(read_buf + bytes, 2, "\n");
+-	bytes += len;
+-	bytes = memory_read_from_buffer(buffer, *lenp, ppos, read_buf, bytes);
+-	*lenp = bytes;
+-	kfree(read_buf);
++	*lenp = ret;
+ 
+ 	return 0;
+ }
+ 
+ /*
+  * ecm_interface_defunct_by_mac_address()
+  * 	write function for defunct the ecm rules by mac address
+  */
+ static int ecm_interface_defunct_by_mac_address(int write, void *buffer, size_t *lenp, loff_t *ppos)
+ {
+-	char *buf;
+-	int count;
++	char buf[ECM_MAC_ADDR_STR_BUFF_SIZE + 1];
++	uint8_t mac[ETH_ALEN];
++	size_t count;
+ 
+ 	if (!write) {
+ 		return ecm_interface_defunct_by_mac_address_read(buffer, lenp, ppos);
+ 	}
+ 
+-	buf = kzalloc(ECM_MAC_ADDR_STR_BUFF_SIZE * sizeof(char), GFP_KERNEL);
+-	if (!buf) {
+-		DEBUG_ERROR("failed to allocate a buffer\n");
+-		return -ENOMEM;
+-	}
+-
+ 	count = *lenp;
+-	if (count > (ECM_MAC_ADDR_STR_BUFF_SIZE * sizeof(char))) {
++	if (!count || count > ECM_MAC_ADDR_STR_BUFF_SIZE + 1) {
+ 		DEBUG_ERROR("maximum length supported is 18\n");
+-		kfree(buf);
+ 		return -EINVAL;
+ 	}
+ 
+ 	memcpy(buf, buffer, count);
+-	*lenp = count;
+-	*ppos += count;
+-	buf[count-1] = '\0';
++	while (count && (buf[count - 1] == '\n' || buf[count - 1] == '\r')) {
++		count--;
++	}
++	if (count != ECM_MAC_ADDR_STR_BUFF_SIZE - 1) {
++		DEBUG_ERROR("cannot parse mac address\n");
++		return -EINVAL;
++	}
++	buf[count] = '\0';
+ 
+ 	/*
+ 	 * Converting MAC addr given in char to integers
+ 	 */
+-	if (!mac_pton(buf, ecm_interface_defunct_mac)) {
++	if (!mac_pton(buf, mac)) {
+ 		DEBUG_ERROR("cannot parse mac address\n");
+-		kfree(buf);
+ 		return -EINVAL;
+ 	}
+ 
+ 	/*
+ 	 * Check for valid ether address
+ 	 */
+-	if (!is_valid_ether_addr(ecm_interface_defunct_mac)) {
+-		DEBUG_ERROR("Mac address %pM is not valid\n", ecm_interface_defunct_mac);
+-		kfree(buf);
++	if (!is_valid_ether_addr(mac)) {
++		DEBUG_ERROR("Mac address %pM is not valid\n", mac);
+ 		return -EINVAL;
+ 	}
+ 
++	spin_lock_bh(&ecm_interface_lock);
++	memcpy(ecm_interface_defunct_mac, mac, sizeof(ecm_interface_defunct_mac));
++	spin_unlock_bh(&ecm_interface_lock);
++	*ppos += *lenp;
++
+ 	/*
+ 	 * defunct the ecm rules corresponding to parse MAC
+ 	 */
+-	ecm_interface_node_connections_defunct(ecm_interface_defunct_mac, ECM_DB_IP_VERSION_IGNORE);
+-	kfree(buf);
++	ecm_interface_node_connections_defunct(mac, ECM_DB_IP_VERSION_IGNORE);
+ 	return 0;
+ }
+ 
+ /*
+  * ecm_interface_defunct_by_iface_read()
+  * 	Read function for defunct the ecm rules by iface
+  */
+ static int ecm_interface_defunct_by_iface_read(void *buffer, size_t *lenp, loff_t *ppos)
+ {
+-	size_t bytes = 0;
+-	char *read_buf;
+-	int len;
++	char read_buf[IFNAMSIZ + 2];
++	char iface[IFNAMSIZ];
++	size_t bytes;
++	ssize_t ret;
+ 
+-	read_buf = kzalloc(IFNAMSIZ * sizeof(char), GFP_KERNEL);
+-	if (!read_buf) {
+-		DEBUG_ERROR("Failed to allocate buffer for iface\n");
+-		return -ENOMEM;
+-	}
++	spin_lock_bh(&ecm_interface_lock);
++	memcpy(iface, ecm_interface_defunct_iface, sizeof(iface));
++	spin_unlock_bh(&ecm_interface_lock);
++	iface[sizeof(iface) - 1] = '\0';
+ 
+-	len = scnprintf(read_buf, IFNAMSIZ, "%s", ecm_interface_defunct_iface);
+-	if (!len) {
+-		DEBUG_ERROR("Failed to format iface\n");
+-		kfree(read_buf);
+-		return -EINVAL;
++	bytes = scnprintf(read_buf, sizeof(read_buf), "%s\n", iface);
++	ret = memory_read_from_buffer(buffer, *lenp, ppos, read_buf, bytes);
++	if (ret < 0) {
++		return ret;
+ 	}
+-
+-	bytes += len;
+-	len = scnprintf(read_buf + bytes, 4, "\n");
+-	bytes += len;
+-	bytes = memory_read_from_buffer(buffer, *lenp, ppos, read_buf, bytes);
+-	*lenp = bytes;
+-	kfree(read_buf);
++	*lenp = ret;
+ 
+ 	return 0;
+ }
+ 
+ /*
+  * ecm_interface_defunct_by_iface()
+  * 	write function for defunct the ecm rules by iface
+  */
+ static int ecm_interface_defunct_by_iface(int write, void *buffer, size_t *lenp, loff_t *ppos)
+ {
+-	int count;
++	size_t count;
++	char iface[IFNAMSIZ + 1];
+ 	struct net_device *dev;
+ 
+ 	if (!write) {
+ 		return ecm_interface_defunct_by_iface_read(buffer, lenp, ppos);
+ 	}
+ 
+ 	count = *lenp;
+-	if (count > (IFNAMSIZ * sizeof(char))) {
++	if (!count || count > IFNAMSIZ + 1) {
+ 		DEBUG_ERROR("maximum length supported is 16\n");
+ 		return -EINVAL;
+ 	}
+ 
+-	memset(ecm_interface_defunct_iface, 0, IFNAMSIZ * sizeof(char));
+-	memcpy(ecm_interface_defunct_iface, buffer, count);
+-	*ppos += count;
+-	ecm_interface_defunct_iface[count-1] = '\0';
++	memcpy(iface, buffer, count);
++	while (count && (iface[count - 1] == '\n' || iface[count - 1] == '\r')) {
++		count--;
++	}
++	if (!count || count >= IFNAMSIZ || memchr(iface, '\0', count)) {
++		DEBUG_ERROR("invalid iface name length %zu\n", count);
++		return -EINVAL;
++	}
++	iface[count] = '\0';
+ 
+ 	/*
+ 	 * Converting iface to dev
+ 	 */
+-	dev = dev_get_by_name(&init_net, ecm_interface_defunct_iface);
++	dev = dev_get_by_name(&init_net, iface);
+ 	if (dev == NULL) {
+-		DEBUG_ERROR("dev %s couldn't be found\n", ecm_interface_defunct_iface);
++		DEBUG_ERROR("dev %s couldn't be found\n", iface);
+ 		return -ENODEV;
+ 	}
+ 
++	spin_lock_bh(&ecm_interface_lock);
++	memset(ecm_interface_defunct_iface, 0, sizeof(ecm_interface_defunct_iface));
++	memcpy(ecm_interface_defunct_iface, iface, count + 1);
++	spin_unlock_bh(&ecm_interface_lock);
++	*ppos += *lenp;
++
+ 	/*
+ 	 * defunct the ecm rules corresponding to dev
+ 	 */

@@ -27,7 +27,7 @@
 	};
 
 	chosen {
-		bootargs-append = " root=/dev/ubiblock0_1 rootwait coherent_pool=512K";
+		bootargs-append = " root=/dev/ubiblock0_1 rootwait coherent_pool=512K slub_max_order=1";
 		stdout-path = "serial0:115200n8";
 	};
 

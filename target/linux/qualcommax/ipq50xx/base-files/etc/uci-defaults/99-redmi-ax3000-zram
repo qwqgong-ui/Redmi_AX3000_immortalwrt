@@ -1,8 +1,14 @@
 #!/bin/sh
 
-[ "$(cat /tmp/sysinfo/board_name)" = "redmi,ax3000" ] || exit 0
+[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || exit 0
 
-uci -q set system.@system[0].zram_comp_algo='lzo-rle'
+algo='lzo-rle'
+if [ -r /sys/block/zram0/comp_algorithm ] &&
+   grep -Eq '(^|[[:space:]])\[?zstd\]?([[:space:]]|$)' /sys/block/zram0/comp_algorithm; then
+	algo='zstd'
+fi
+
+uci -q set "system.@system[0].zram_comp_algo=$algo"
 uci -q commit system
 
 exit 0
