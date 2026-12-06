@@ -1,63 +1,35 @@
 #!/bin/sh
 
-[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || exit 0
+[ "$(cat /tmp/sysinfo/board_name)" = "redmi,ax3000" ] || exit 0
 
 . /lib/functions.sh
 
 changed=0
 cache_service_records() {
-	local section="$1" size records type min_ttl noneg fast_retry tcp_to
+	local section="$1" size records type
 
 	config_get size "$section" cachesize
-	if [ "$size" != "0" ]; then
-		case "$size" in
-			""|4096|8000|16384)
-				uci -q set "dhcp.$section.cachesize=1500" || return 1
-				changed=1
-				;;
-		esac
-		config_get records "$section" cache_rr
-
-		# Cache capacity alone does not enable SVCB/HTTPS caching. Repeated
-		# browser lookups otherwise depend on upstream replies and TCP fallback.
-		for type in 64 65; do
-			case " $records " in
-				*" ANY "*|*" 255 "*|*" $type "*) continue ;;
-			esac
-			case "$type:$records" in
-				64:*SVCB*|65:*HTTPS*) continue ;;
-			esac
-			uci -q add_list "dhcp.$section.cache_rr=$type" || return 1
+	[ "$size" = "0" ] && return
+	case "$size" in
+		""|8000|16384)
+			uci -q set "dhcp.$section.cachesize=4096" || return 1
 			changed=1
-		done
-	fi
+			;;
+	esac
+	config_get records "$section" cache_rr
 
-	# Honor real upstream DNS TTLs and enable negative caching so CDN failover,
-	# DDNS, and NXDOMAIN lookups behave like a commercial router.
-	config_get min_ttl "$section" min_cache_ttl
-	if [ "$min_ttl" = "3600" ]; then
-		uci -q set "dhcp.$section.min_cache_ttl=0" || return 1
+	# Cache capacity alone does not enable SVCB/HTTPS caching. Repeated
+	# browser lookups otherwise depend on upstream replies and TCP fallback.
+	for type in 64 65; do
+		case " $records " in
+			*" ANY "*|*" 255 "*|*" $type "*) continue ;;
+		esac
+		case "$type:$records" in
+			64:*SVCB*|65:*HTTPS*) continue ;;
+		esac
+		uci -q add_list "dhcp.$section.cache_rr=$type" || return 1
 		changed=1
-	fi
-
-	config_get noneg "$section" nonegcache
-	if [ "$noneg" = "1" ]; then
-		uci -q set "dhcp.$section.nonegcache=0" || return 1
-		changed=1
-	fi
-
-	# Activate custom fast DNS retry and bounded TCP upstream timeouts when unset.
-	config_get fast_retry "$section" fast_dns_retry
-	if [ -z "$fast_retry" ]; then
-		uci -q set "dhcp.$section.fast_dns_retry=250,2000" || return 1
-		changed=1
-	fi
-
-	config_get tcp_to "$section" dns_tcp_timeout
-	if [ -z "$tcp_to" ]; then
-		uci -q set "dhcp.$section.dns_tcp_timeout=500,1500" || return 1
-		changed=1
-	fi
+	done
 }
 
 config_load dhcp

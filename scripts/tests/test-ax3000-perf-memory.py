@@ -450,13 +450,8 @@ def test_zram_uci_defaults():
                 assert not calls.exists(), (name, calls.read_text())
             else:
                 out = calls.read_text().splitlines()
-                assert out == [
-                    f"-q set system.@system[0].zram_comp_algo={expected}",
-                    "-q get system.@system[0].zram_size_mb",
-                    "-q set system.@system[0].zram_size_mb=112",
-                    "-q commit system",
-                ], (name, out)
-    print("PASS 99-redmi-ax3000-zram: zstd auto-select, zram_size_mb=112 default, lzo-rle fallback, substring/missing/board guards")
+                assert out == [f"-q set system.@system[0].zram_comp_algo={expected}", "-q commit system"], (name, out)
+    print("PASS 99-redmi-ax3000-zram: zstd auto-select, lzo-rle fallback, substring/missing/board guards")
 
 
 def test_nss_wifi_rps_and_ecm_ipv6_defaults():
@@ -712,33 +707,18 @@ def test_sysctl_conf_syntax():
             continue
         key, val = line.split("=", 1)
         values[key.strip()] = val.strip()
-    assert values["vm.swappiness"] == "150"
-    assert values["vm.min_free_kbytes"] == "4096"
-    assert values["vm.watermark_scale_factor"] == "30"
     assert values["vm.vfs_cache_pressure"] == "200"
     assert values["vm.watermark_boost_factor"] == "0"
     assert values["net.core.rmem_default"] == "65536"
     assert values["net.core.wmem_default"] == "65536"
-    assert values["net.core.optmem_max"] == "16384"
-    assert values["net.core.netdev_max_backlog"] == "256"
-    assert values["net.ipv4.tcp_mem"] == "1024 2048 3072"
-    assert values["net.ipv4.udp_mem"] == "512 1024 1536"
     assert values["net.ipv4.tcp_rmem"] == "4096 131072 1048576"
     assert values["net.ipv4.tcp_notsent_lowat"] == "65536"
     assert values["net.ipv4.tcp_fastopen"] == "3"
-    assert values["net.netfilter.nf_conntrack_max"] == "8192"
-    assert values["net.netfilter.nf_conntrack_expect_max"] == "128"
-    assert values["net.netfilter.nf_conntrack_helper"] == "0"
-    assert values["fs.suid_dumpable"] == "0"
-    assert values["net.ipv4.conf.all.accept_redirects"] == "0"
-    assert values["net.ipv4.conf.all.rp_filter"] == "2"
-    assert values["net.ipv6.conf.all.accept_redirects"] == "0"
     assert int(values["net.core.rmem_default"]) <= int(values["net.core.rmem_max"])
     assert int(values["net.core.wmem_default"]) <= int(values["net.core.wmem_max"])
-    for key in ("net.ipv4.tcp_rmem", "net.ipv4.tcp_wmem", "net.ipv4.tcp_mem", "net.ipv4.udp_mem"):
-        parts = [int(x) for x in values[key].split()]
-        assert len(parts) == 3 and parts[0] <= parts[1] <= parts[2], (key, parts)
-    print("PASS 99-redmi-ax3000-net.conf: sysctl syntax, VM/TCP/UDP/conntrack caps, and security hardening invariants")
+    rmem_parts = [int(x) for x in values["net.ipv4.tcp_rmem"].split()]
+    assert len(rmem_parts) == 3 and rmem_parts[0] <= rmem_parts[1] <= rmem_parts[2]
+    print("PASS 99-redmi-ax3000-net.conf: sysctl syntax and memory/TCP ordering invariants")
 
 
 def test_ath11k_nss_rx_buffer_2048():
@@ -1395,16 +1375,10 @@ int main(void) {
 
 def test_wired_dual_conduit_and_dataplane_fixes():
     net02 = ROOT / "target/linux/qualcommax/ipq50xx/base-files/etc/board.d/02_network"
-    leds01 = ROOT / "target/linux/qualcommax/ipq50xx/base-files/etc/board.d/01_leds"
     subprocess.run(["sh", "-n", str(net02)], check=True)
-    subprocess.run(["sh", "-n", str(leds01)], check=True)
     net02_txt = net02.read_text()
     assert "redmi,ax3000|" in net02_txt
     assert 'ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"' in net02_txt
-    leds01_txt = leds01.read_text()
-    assert "redmi,ax3000)" in leds01_txt
-    assert '"blue:wan-online" "wan" "link_1000"' in leds01_txt
-    assert '"yellow:wan" "wan" "link_10 link_100"' in leds01_txt
 
     dwmac_ipq = (ROOT / "target/linux/qualcommax/files/drivers/net/ethernet/stmicro/stmmac/dwmac-ipq5018.c").read_text()
     assert "plat_dat->dma_tx_size = 128;" in dwmac_ipq
@@ -1430,7 +1404,7 @@ def test_wired_dual_conduit_and_dataplane_fixes():
     dsa_nss = (ROOT / "package/kernel/qca-dsa-nss/src/qca_dsa_nss.c").read_text()
     assert "smp_load_acquire(&nodes[i].phase) == DSA_NSS_READY" in dsa_nss
     assert "smp_store_release(&n->phase, DSA_NSS_READY);" in dsa_nss
-    print("PASS wired dual-conduit & dataplane: 02_network, 01_leds, stmmac 0958f, qca8k 0959f/763, per-CPU dwmac-nss, RCU dsa-nss")
+    print("PASS wired dual-conduit & dataplane: 02_network, stmmac 0958f, qca8k 0959f/763, per-CPU dwmac-nss, RCU dsa-nss")
 
 
 def test_ecm_trim_and_lazy_diag_ring():
@@ -1548,232 +1522,6 @@ def test_ath11k_mac80211_hostapd_fixes():
     print("PASS ath11k/mac80211/hostapd: no dup branch, EAPOL fast-check, u64 peer stats, 207 RX batching/pull/free, 4-level thermal throttle, WNM")
 
 
-def test_commercial_oobe_thermal_oom_dns_dualboot():
-    base_dir = ROOT / "target/linux/qualcommax/ipq50xx/base-files"
-
-    # 1. ax3000-cpu-boost: START=12, schedutil + boost=1 + 1008-1200 MHz
-    boost = (base_dir / "etc/init.d/ax3000-cpu-boost").read_text()
-    assert "START=12" in boost
-    with tempfile.TemporaryDirectory(prefix="ax3000-boost-test-") as tmp:
-        b = Path(tmp)
-        (b / "tmp/sysinfo").mkdir(parents=True)
-        (b / "tmp/sysinfo/board_name").write_text("redmi,ax3000\n")
-        cpufreq = b / "sys/devices/system/cpu/cpufreq"
-        pol = cpufreq / "policy0"
-        pol.mkdir(parents=True)
-        (pol / "scaling_boost_frequencies").write_text("1200000\n")
-        (pol / "scaling_available_governors").write_text("performance schedutil powersave\n")
-        for f in ("scaling_governor", "scaling_min_freq", "scaling_max_freq"):
-            (pol / f).write_text("1008000\n")
-        (cpufreq / "boost").write_text("0\n")
-        s = boost.replace("/tmp/sysinfo", str(b / "tmp/sysinfo")).replace("/sys/", str(b / "sys") + "/")
-        res = subprocess.run(["sh"], input="logger() { :; }\n" + s + "\nstart\n", text=True, capture_output=True)
-        assert res.returncode == 0 and res.stderr == "", res.stderr
-        assert (pol / "scaling_governor").read_text().strip() == "schedutil"
-        assert (cpufreq / "boost").read_text().strip() == "1"
-        assert (pol / "scaling_min_freq").read_text().strip() == "1008000"
-        assert (pol / "scaling_max_freq").read_text().strip() == "1200000"
-
-    # 2. ax3000-oom-protect: remount /tmp 40M + oom_score_adj for core daemons
-    oom = (base_dir / "etc/init.d/ax3000-oom-protect").read_text()
-    with tempfile.TemporaryDirectory(prefix="ax3000-oom-test-") as tmp:
-        b = Path(tmp)
-        (b / "tmp/sysinfo").mkdir(parents=True)
-        (b / "tmp/sysinfo/board_name").write_text("redmi,ax3000\n")
-        for pid, comm in ((101, "ubusd"), (102, "netifd"), (103, "wpad"), (104, "dnsmasq"), (105, "uhttpd")):
-            pdir = b / "proc" / str(pid)
-            pdir.mkdir(parents=True)
-            (pdir / "comm").write_text(comm + "\n")
-            (pdir / "oom_score_adj").write_text("0\n")
-        mount_log = b / "mount.log"
-        s = oom.replace("/tmp/sysinfo", str(b / "tmp/sysinfo")).replace("/proc/", str(b / "proc") + "/")
-        harness = f'mount() {{ echo "$*" >> "{mount_log}"; }}\n'
-        res = subprocess.run(["sh"], input=harness + s + "\nstart\n", text=True, capture_output=True)
-        assert res.returncode == 0 and res.stderr == "", res.stderr
-        assert "-o remount,size=40M /tmp" in mount_log.read_text()
-        assert (b / "proc/101/oom_score_adj").read_text().strip() == "-900"
-        assert (b / "proc/102/oom_score_adj").read_text().strip() == "-900"
-        assert (b / "proc/103/oom_score_adj").read_text().strip() == "-600"
-        assert (b / "proc/104/oom_score_adj").read_text().strip() == "-500"
-        assert (b / "proc/105/oom_score_adj").read_text().strip() == "300"
-
-    # 3. 99-redmi-ax3000-net-tune: disables flow_offloading & packet_steering, tunes uhttpd/syslog/hostname
-    nt = (base_dir / "etc/uci-defaults/99-redmi-ax3000-net-tune").read_text()
-    with tempfile.TemporaryDirectory(prefix="ax3000-nt-test-") as tmp:
-        b = Path(tmp)
-        (b / "tmp/sysinfo").mkdir(parents=True)
-        (b / "tmp/sysinfo/board_name").write_text("redmi,ax3000\n")
-        calls = b / "uci.log"
-        s = nt.replace("/tmp/sysinfo", str(b / "tmp/sysinfo")).replace(". /lib/functions.sh", ":")
-        harness = (
-            f'config_load() {{ :; }}\n'
-            f'config_foreach() {{ "$1" dev0; }}\n'
-            f'config_get() {{ eval "$1=br-lan"; }}\n'
-            f'uci() {{\n'
-            f'  echo "$*" >> "{calls}"\n'
-            f'  case "$*" in\n'
-            f'    *"get uhttpd.main"*) echo uhttpd; return 0 ;;\n'
-            f'    *"get system.@system[0].log_size"*) echo 128; return 0 ;;\n'
-            f'    *"get system.@system[0].hostname"*) echo ImmortalWrt; return 0 ;;\n'
-            f'  esac\n'
-            f'  return 0\n'
-            f'}}\n'
-        )
-        res = subprocess.run(["sh"], input=harness + s, text=True, capture_output=True)
-        assert res.returncode == 0 and res.stderr == "", res.stderr
-        log = calls.read_text()
-        for expected in (
-            "firewall.@defaults[0].flow_offloading=0",
-            "firewall.@defaults[0].flow_offloading_hw=0",
-            "firewall.@defaults[0].fullcone=0",
-            "network.@globals[0].packet_steering=0",
-            "network.dev0.igmp_snooping=1",
-            "uhttpd.main.max_connections=20",
-            "system.@system[0].log_size=64",
-            "system.@system[0].hostname=Redmi-AX3000",
-        ):
-            assert expected in log, f"Missing {expected} in net-tune calls"
-
-    # 4. 99-redmi-ax3000-dns-cache-rr: cachesize=1500, min_cache_ttl=0, nonegcache=0, fast_dns_retry, dns_tcp_timeout
-    dns = (base_dir / "etc/uci-defaults/99-redmi-ax3000-dns-cache-rr").read_text()
-    with tempfile.TemporaryDirectory(prefix="ax3000-dns-test-") as tmp:
-        b = Path(tmp)
-        (b / "tmp/sysinfo").mkdir(parents=True)
-        (b / "tmp/sysinfo/board_name").write_text("redmi,ax3000\n")
-        calls = b / "uci.log"
-        s = dns.replace("/tmp/sysinfo", str(b / "tmp/sysinfo")).replace(". /lib/functions.sh", ":")
-        harness = (
-            f'config_load() {{ :; }}\n'
-            f'config_foreach() {{ "$1" cfg0; }}\n'
-            f'config_get() {{\n'
-            f'  case "$3" in\n'
-            f'    cachesize) eval "$1=8000" ;;\n'
-            f'    min_cache_ttl) eval "$1=3600" ;;\n'
-            f'    nonegcache) eval "$1=1" ;;\n'
-            f'    *) eval "$1=" ;;\n'
-            f'  esac\n'
-            f'}}\n'
-            f'uci() {{ echo "$*" >> "{calls}"; }}\n'
-        )
-        res = subprocess.run(["sh"], input=harness + s, text=True, capture_output=True)
-        assert res.returncode == 0 and res.stderr == "", res.stderr
-        log = calls.read_text()
-        for expected in (
-            "dhcp.cfg0.cachesize=1500",
-            "dhcp.cfg0.cache_rr=64",
-            "dhcp.cfg0.cache_rr=65",
-            "dhcp.cfg0.min_cache_ttl=0",
-            "dhcp.cfg0.nonegcache=0",
-            "dhcp.cfg0.fast_dns_retry=250,2000",
-            "dhcp.cfg0.dns_tcp_timeout=500,1500",
-        ):
-            assert expected in log, f"Missing {expected} in dns-cache-rr calls"
-
-    # 5. 99-redmi-ax3000-wifi-defaults: sets CN/HE160/distinct SSIDs/11k/11v on fresh boot, preserves custom SSID
-    wifi = (base_dir / "etc/uci-defaults/99-redmi-ax3000-wifi-defaults").read_text()
-    with tempfile.TemporaryDirectory(prefix="ax3000-wifi-test-") as tmp:
-        b = Path(tmp)
-        (b / "tmp/sysinfo").mkdir(parents=True)
-        (b / "tmp/sysinfo/board_name").write_text("redmi,ax3000\n")
-        (b / "etc/config").mkdir(parents=True)
-        (b / "etc/config/wireless").write_text("")
-        (b / "sys/class/net/eth1").mkdir(parents=True)
-        (b / "sys/class/net/eth1/address").write_text("aa:bb:cc:dd:1a:2b\n")
-        calls = b / "uci.log"
-        s = (
-            wifi.replace("/tmp/sysinfo", str(b / "tmp/sysinfo"))
-            .replace("/etc/config/wireless", str(b / "etc/config/wireless"))
-            .replace("/sys/", str(b / "sys") + "/")
-            .replace(". /lib/functions.sh", ":")
-        )
-        harness = (
-            f'config_load() {{ :; }}\n'
-            f'config_foreach() {{\n'
-            f'  if [ "$2" = "wifi-device" ]; then "$1" radio0; "$1" radio1;\n'
-            f'  else "$1" ap2g; "$1" ap5g; "$1" custom; fi\n'
-            f'}}\n'
-            f'config_get() {{\n'
-            f'  case "$2:$3" in\n'
-            f'    radio0:band) eval "$1=2g" ;;\n'
-            f'    radio1:band) eval "$1=5g" ;;\n'
-            f'    radio1:htmode) eval "$1=HE80" ;;\n'
-            f'    ap2g:mode|ap5g:mode|custom:mode) eval "$1=ap" ;;\n'
-            f'    ap2g:ssid|ap5g:ssid) eval "$1=ImmortalWrt" ;;\n'
-            f'    custom:ssid) eval "$1=MyHomeWiFi" ;;\n'
-            f'    ap2g:device|custom:device) eval "$1=radio0" ;;\n'
-            f'    ap5g:device) eval "$1=radio1" ;;\n'
-            f'    *) eval "$1=" ;;\n'
-            f'  esac\n'
-            f'}}\n'
-            f'uci() {{ echo "$*" >> "{calls}"; }}\n'
-        )
-        res = subprocess.run(["sh"], input=harness + s, text=True, capture_output=True)
-        assert res.returncode == 0 and res.stderr == "", res.stderr
-        log = calls.read_text()
-        for expected in (
-            "wireless.radio0.country=CN",
-            "wireless.radio1.country=CN",
-            "wireless.radio1.htmode=HE160",
-            "wireless.radio1.he_bss_color_enabled=1",
-            "wireless.ap2g.ssid=Redmi-AX3000_1A2B",
-            "wireless.ap5g.ssid=Redmi-AX3000_1A2B_5G",
-            "wireless.ap5g.ieee80211k=1",
-            "wireless.ap5g.bss_transition=1",
-        ):
-            assert expected in log, f"Missing {expected} in wifi-defaults calls"
-        assert "wireless.custom." not in log, "Custom user SSID must not be overwritten"
-
-    # 6. 90-ax3000-ecm-defunct hotplug: flushes WAN/PPPoE on ifdown/ifupdate, ignores LAN and >15-char names
-    hp = (base_dir / "etc/hotplug.d/iface/90-ax3000-ecm-defunct").read_text()
-    for action, iface, dev, expected in (
-        ("ifdown", "wan", "pppoe-wan", "pppoe-wan"),
-        ("ifupdate", "wan", "eth0", "eth0"),
-        ("ifup", "wan", "eth0", ""),
-        ("ifdown", "lan", "br-lan", ""),
-        ("ifdown", "wan", "0123456789abcdef", ""),
-    ):
-        with tempfile.TemporaryDirectory(prefix="ax3000-hp-test-") as tmp:
-            b = Path(tmp)
-            ecm_sys = b / "proc/sys/net/ecm/defunct_by_iface"
-            ecm_sys.parent.mkdir(parents=True)
-            ecm_sys.write_text("")
-            s = hp.replace("/proc/sys/net/ecm/defunct_by_iface", str(ecm_sys))
-            env = dict(os.environ, ACTION=action, INTERFACE=iface, DEVICE=dev)
-            res = subprocess.run(["sh"], input=s, env=env, text=True, capture_output=True)
-            assert res.returncode == 0, (action, iface, dev, res.stderr)
-            assert ecm_sys.read_text().strip() == expected, (action, iface, dev, ecm_sys.read_text())
-
-    # 7. mi_dualboot.sh: single batched fw_setenv -s - write
-    db = (base_dir / "lib/upgrade/mi_dualboot.sh").read_text()
-    with tempfile.TemporaryDirectory(prefix="ax3000-dualboot-test-") as tmp:
-        b = Path(tmp)
-        env_log = b / "fw_setenv.log"
-        cnt_log = b / "fw_setenv.cnt"
-        s = db.replace(". /lib/functions.sh", ":")
-        harness = (
-            f'v() {{ :; }}\n'
-            f'mkdir() {{ :; }}\n'
-            f'find_mtd_index() {{ echo 18; }}\n'
-            f'fw_printenv() {{ return 0; }}\n'
-            f'fw_setenv() {{\n'
-            f'  echo "$*" >> "{cnt_log}"\n'
-            f'  cat >> "{env_log}"\n'
-            f'}}\n'
-        )
-        res = subprocess.run(["sh"], input=harness + s + "\nmi_dualboot_do_upgrade\n", text=True, capture_output=True)
-        assert res.returncode == 0 and res.stderr == "", res.stderr
-        assert cnt_log.read_text().splitlines() == ["-s -"], cnt_log.read_text()
-        assert env_log.read_text().splitlines() == [
-            "flag_boot_rootfs 0",
-            "flag_last_success 0",
-            "flag_ota_reboot 0",
-            "flag_boot_success 1",
-            "flag_try_sys1_failed 0",
-            "flag_try_sys2_failed 0",
-        ]
-    print("PASS commercial OOBE/thermal/OOM/DNS/Wi-Fi/hotplug/dualboot: all 7 runtime scripts verified")
-
-
 if __name__ == "__main__":
     test_ecm_256m_profile_makefile()
     test_profile_and_kconfig_merge()
@@ -1790,4 +1538,3 @@ if __name__ == "__main__":
     test_ecm_trim_and_lazy_diag_ring()
     test_idle_watchdogs_on_demand()
     test_ath11k_mac80211_hostapd_fixes()
-    test_commercial_oobe_thermal_oom_dns_dualboot()

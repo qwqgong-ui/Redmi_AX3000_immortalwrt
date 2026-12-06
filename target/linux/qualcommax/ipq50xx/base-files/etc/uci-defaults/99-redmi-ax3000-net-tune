@@ -2,58 +2,11 @@
 
 [ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || exit 0
 
-. /lib/functions.sh
-
-# Disable fw4 software/hardware flow offloading on clean boot so NSS ECM
-# starts automatically; keep fullcone off by default (on-demand via LuCI).
 uci -q set firewall.@defaults[0].auto_helper='0'
 uci -q set firewall.@defaults[0].synflood_protect='1'
-uci -q set firewall.@defaults[0].flow_offloading='0'
-uci -q set firewall.@defaults[0].flow_offloading_hw='0'
-uci -q set firewall.@defaults[0].fullcone='0'
 uci -q commit firewall
-
-# Avoid netifd software packet steering conflicting with NSS RPS queues,
-# and enable IGMP snooping on br-lan for multicast isolation.
-uci -q set network.@globals[0].packet_steering='0'
-enable_br_lan_igmp() {
-	local section="$1" name
-	config_get name "$section" name
-	[ "$name" = "br-lan" ] || return 0
-	uci -q set "network.$section.igmp_snooping=1"
-}
-config_load network
-config_foreach enable_br_lan_igmp device
-uci -q commit network
-
-# Bound uHTTPd concurrency and harden commercial Web UI defaults.
-if uci -q get uhttpd.main >/dev/null; then
-	uci -q set uhttpd.main.max_connections='20'
-	uci -q set uhttpd.main.max_requests='2'
-	uci -q set uhttpd.main.http_keepalive='5'
-	uci -q set uhttpd.main.no_symlinks='1'
-	uci -q set uhttpd.main.no_dirlists='1'
-	uci -q commit uhttpd
-fi
-
-# Keep syslog ring bounded to 64 KiB and set product hostname on factory default.
-sys_changed=0
-log_size="$(uci -q get system.@system[0].log_size)"
-if [ -z "$log_size" ] || [ "$log_size" -gt 64 ] 2>/dev/null; then
-	uci -q set system.@system[0].log_size='64'
-	sys_changed=1
-fi
-hostname="$(uci -q get system.@system[0].hostname)"
-case "$hostname" in
-	""|ImmortalWrt|OpenWrt)
-		uci -q set system.@system[0].hostname='Redmi-AX3000'
-		sys_changed=1
-		;;
-esac
-[ "$sys_changed" = "0" ] || uci -q commit system
 
 [ -x /etc/init.d/ax3000-irq-affinity ] && /etc/init.d/ax3000-irq-affinity enable
 [ -x /etc/init.d/ax3000-cpu-boost ] && /etc/init.d/ax3000-cpu-boost enable
-[ -x /etc/init.d/ax3000-oom-protect ] && /etc/init.d/ax3000-oom-protect enable
 
 exit 0

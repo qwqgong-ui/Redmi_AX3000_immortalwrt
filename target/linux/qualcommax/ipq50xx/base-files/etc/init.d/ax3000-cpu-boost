@@ -1,42 +1,30 @@
 #!/bin/sh /etc/rc.common
 
-START=12
+START=99
 STOP=01
 
 start() {
 	local cpufreq=/sys/devices/system/cpu/cpufreq
 	local policy="$cpufreq/policy0"
-	local gov=schedutil
 
 	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || return 0
 	grep -qw 1200000 "$policy/scaling_boost_frequencies" 2>/dev/null || return 0
-
-	if ! grep -qw schedutil "$policy/scaling_available_governors" 2>/dev/null; then
-		if grep -qw ondemand "$policy/scaling_available_governors" 2>/dev/null; then
-			gov=ondemand
-		else
-			gov=performance
-		fi
-	fi
-
-	# Scale dynamically between 1008 MHz (cool idle) and 1200 MHz (boost under load)
-	# so passive cooling and cpu-thermal trip points work cleanly.
 	{
-		printf '%s\n' "$gov" > "$policy/scaling_governor" &&
+		printf '%s\n' performance > "$policy/scaling_governor" &&
 		printf '%s\n' 1 > "$cpufreq/boost" &&
-		printf '%s\n' 1008000 > "$policy/scaling_min_freq" &&
-		printf '%s\n' 1200000 > "$policy/scaling_max_freq"
+		printf '%s\n' 1200000 > "$policy/scaling_max_freq" &&
+		printf '%s\n' 1200000 > "$policy/scaling_min_freq"
 	} || {
 		stop
 		return 1
 	}
-
-	if [ "$(cat "$policy/scaling_max_freq" 2>/dev/null)" = 1200000 ] &&
-	   [ "$(cat "$cpufreq/boost" 2>/dev/null)" = 1 ]; then
-		logger -t ax3000-cpu-boost "CPU scaling enabled (${gov}, 1008-1200 MHz boost)"
-		return 0
-	fi
-
+	for attempt in 1 2 3 4 5; do
+		if [ "$(cat "$policy/scaling_cur_freq")" = 1200000 ]; then
+			logger -t ax3000-cpu-boost 'CPU default enabled at 1200 MHz'
+			return 0
+		fi
+		sleep 1
+	done
 	stop
 	return 1
 }

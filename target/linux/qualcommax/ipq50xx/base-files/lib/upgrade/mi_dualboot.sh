@@ -60,16 +60,13 @@ mi_dualboot_do_upgrade() {
 		return 1
 	}
 
-	# Keep U-Boot on the only partition described by the target DTS, batched
-	# into a single erase/write cycle to minimize SPI-NAND env wear.
-	fw_setenv -s - <<-EOF || return 1
-		flag_boot_rootfs 0
-		flag_last_success 0
-		flag_ota_reboot 0
-		flag_boot_success 1
-		flag_try_sys1_failed 0
-		flag_try_sys2_failed 0
-	EOF
+	# Keep U-Boot on the only partition described by the target DTS.
+	fw_setenv flag_boot_rootfs 0 || return 1
+	fw_setenv flag_last_success 0 || return 1
+	fw_setenv flag_ota_reboot 0 || return 1
+	fw_setenv flag_boot_success 1 || return 1
+	fw_setenv flag_try_sys1_failed 0 || return 1
+	fw_setenv flag_try_sys2_failed 0 || return 1
 
 	v "Flashing single rootfs partition (mtd$mtdnum)"
 	return 0
