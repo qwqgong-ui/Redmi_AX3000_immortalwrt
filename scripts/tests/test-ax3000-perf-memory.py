@@ -79,6 +79,7 @@ def test_profile_and_kconfig_merge():
     assert "CONFIG_PACKAGE_dnsmasq_full_dhcpv6=y" in profile
     assert "# CONFIG_PACKAGE_dnsmasq_full_dnssec is not set" in profile
     assert "CONFIG_PACKAGE_dnsmasq_full_nftset=y" in profile
+    assert "CONFIG_PACKAGE_kmod-nf-conntrack-netlink=y" in profile
     assert "CONFIG_USE_GC_SECTIONS=y" in profile
     assert "CONFIG_USE_LTO=y" not in profile
     assert 'CONFIG_TARGET_OPTIMIZATION="-Os -pipe -mcpu=cortex-a53+crc"' in profile
