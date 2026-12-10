@@ -76,7 +76,12 @@ IGS_LINK_PCT=95
 # --- configuration -----------------------------------------------------------
 
 _sqm_opt_match() {
-	local dev
+	local dev en
+	config_get en "$1" enabled 0
+	case "$en" in
+	1|on|true|yes|enabled) ;;
+	*) return 0 ;;
+	esac
 	config_get dev "$1" interface
 	[ "$dev" = "$IFACE" ] && config_get SQM_OPT_VAL "$1" "$SQM_OPT_KEY"
 }
@@ -300,7 +305,13 @@ leaf_opts() {
 
 	case "$opts" in
 	*flows*) ;;
-	*) opts="flows 1024 ${opts}" ;;
+	*)
+		if [ -e "/sys/class/net/${IFACE}/phy80211" ]; then
+			opts="flows 128 ${opts}"
+		else
+			opts="flows 1024 ${opts}"
+		fi
+		;;
 	esac
 
 	echo "$opts"
@@ -855,7 +866,7 @@ ingress() {
 # --- entry points ------------------------------------------------------------
 
 sqm_prepare_script() {
-	local module
+	local module modules="qca_nss_qdisc"
 
 	# Loading qdisc must never be what starts the NSS core. nss-wifi owns it.
 	if [ "$(cat /sys/module/qca_nss_drv/parameters/core0_ready 2>/dev/null)" != 1 ]; then
@@ -868,14 +879,18 @@ sqm_prepare_script() {
 		return 1
 	fi
 
-	if [ ! -d /sys/module/ifb ]; then
-		insmod ifb numifbs=0 2>>"${OUTPUT_TARGET}" || {
-			sqm_error "sqm_prepare_script: failed to load ifb module"
-			return 1
-		}
+	# Egress-only shaping (e.g. wireless AP DL) needs neither IFB nor IGS redirect.
+	if [ "${DOWNLINK:-0}" -gt 0 ] || [ -n "$(sqm_opt igs_upload)" ]; then
+		if [ ! -d /sys/module/ifb ]; then
+			insmod ifb numifbs=0 2>>"${OUTPUT_TARGET}" || {
+				sqm_error "sqm_prepare_script: failed to load ifb module"
+				return 1
+			}
+		fi
+		modules="qca_nss_qdisc act_nssmirred"
 	fi
 
-	for module in qca_nss_qdisc act_nssmirred; do
+	for module in $modules; do
 		if [ ! -d /sys/module/$module ]; then
 			sqm_log "sqm_prepare_script: loading $module"
 			modprobe -v $module 2>>"${OUTPUT_TARGET}" || {

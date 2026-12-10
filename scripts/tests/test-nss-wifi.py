@@ -454,21 +454,33 @@ def test_ax3000_n2h_tuning():
             (n2h / "n2h_low_water_core0").write_text("2048\n")
             (n2h / "n2h_high_water_core0").write_text(init_high + "\n")
             (n2h / "n2h_queue_limit_core0").write_text("256\n")
-            (n2h / "gro_flush_timeout").write_text("0\n")
-            (n2h / "napi_defer_hard_irqs").write_text("0\n")
+            (n2h / "gro_flush_timeout").write_text("20000\n")
+            (n2h / "napi_defer_hard_irqs").write_text("2\n")
             script = INIT.read_text().replace(". /lib/functions.sh", ":")
             script = script.replace("/tmp/sysinfo", str(sysinfo))
             script = script.replace("/proc/", str(base / "proc") + "/")
             harness = "logger() { :; }\n"
-            cmds = "\nconfigure_empty_pool_high_water\nconfigure_n2h_queue_limit\nconfigure_n2h_gro_batching 20000 2\n"
+            cmds = "\nconfigure_empty_pool_high_water\nconfigure_n2h_queue_limit\nconfigure_n2h_gro_batching\n"
             res = subprocess.run(["sh"], input=harness + script + cmds, text=True, capture_output=True)
             assert res.returncode == 0, (board, init_high, res.stderr)
             assert (n2h / "n2h_high_water_core0").read_text().strip() == exp_high
             assert (n2h / "n2h_queue_limit_core0").read_text().strip() == exp_qlim
-            exp_gro = "20000" if board == "redmi,ax3000" else "0"
-            exp_defer = "2" if board == "redmi,ax3000" else "0"
+            exp_gro = "0" if board == "redmi,ax3000" else "20000"
+            exp_defer = "0" if board == "redmi,ax3000" else "2"
             assert (n2h / "gro_flush_timeout").read_text().strip() == exp_gro
             assert (n2h / "napi_defer_hard_irqs").read_text().strip() == exp_defer
+            # Explicit override and invalid-input fallback on redmi,ax3000.
+            if board == "redmi,ax3000":
+                res = subprocess.run(["sh"], input=harness + script + "\nconfigure_n2h_gro_batching 20000 2\n",
+                                     text=True, capture_output=True)
+                assert res.returncode == 0, res.stderr
+                assert (n2h / "gro_flush_timeout").read_text().strip() == "20000"
+                assert (n2h / "napi_defer_hard_irqs").read_text().strip() == "2"
+                res = subprocess.run(["sh"], input=harness + script + "\nconfigure_n2h_gro_batching bad bad\n",
+                                     text=True, capture_output=True)
+                assert res.returncode == 0, res.stderr
+                assert (n2h / "gro_flush_timeout").read_text().strip() == "0"
+                assert (n2h / "napi_defer_hard_irqs").read_text().strip() == "0"
     with tempfile.TemporaryDirectory(prefix="nss-n2h-missing-") as tmp:
         base = Path(tmp)
         sysinfo = base / "tmp/sysinfo"
@@ -484,9 +496,56 @@ def test_ax3000_n2h_tuning():
     print("PASS AX3000 N2H tuning: high_water=5120, queue_limit=1024, GRO batching, board/watermark/missing guards")
 
 
+def test_dscp_map():
+    expected = (
+        [f"{d} 0 3" for d in (44, 46, 48, 56)]
+        + [f"{d} 0 2" for d in (26, 28, 30, 32, 34, 36, 38, 40)]
+        + [f"{d} 0 1" for d in (16, 18, 20, 22, 24)]
+    )
+    with tempfile.TemporaryDirectory(prefix="nss-dscp-map-test-") as tmp:
+        base = Path(tmp)
+        v4_dir = base / "proc/sys/dev/nss/ipv4cfg"
+        v6_dir = base / "proc/sys/dev/nss/ipv6cfg"
+        v4_dir.mkdir(parents=True)
+        v6_dir.mkdir(parents=True)
+        v4_fifo = v4_dir / "ipv4_dscp_map"
+        v6_fifo = v6_dir / "ipv6_dscp_map"
+        os.mkfifo(v4_fifo)
+        os.mkfifo(v6_fifo)
+        fds = [os.open(v4_fifo, os.O_RDWR | os.O_NONBLOCK), os.open(v6_fifo, os.O_RDWR | os.O_NONBLOCK)]
+        try:
+            script = INIT.read_text().replace(". /lib/functions.sh", ":")
+            script = script.replace("/proc/", str(base / "proc") + "/")
+            res = subprocess.run(["sh"], input="logger() { :; }\n" + script + "\nconfigure_dscp_map\n",
+                                 text=True, capture_output=True)
+            assert res.returncode == 0 and res.stderr == "", (res.returncode, res.stderr)
+            for label, fd in (("ipv4", fds[0]), ("ipv6", fds[1])):
+                raw = os.read(fd, 4096).decode()
+                lines = raw.splitlines()
+                assert lines == expected, (label, lines)
+                for line in lines:
+                    byte_len = len(line.encode()) + 1
+                    assert 6 <= byte_len <= 7, (label, line, byte_len)
+        finally:
+            for fd in fds:
+                os.close(fd)
+
+    # Missing sysctl nodes must succeed cleanly without stderr.
+    with tempfile.TemporaryDirectory(prefix="nss-dscp-map-missing-") as tmp:
+        base = Path(tmp)
+        script = INIT.read_text().replace(". /lib/functions.sh", ":")
+        script = script.replace("/proc/", str(base / "proc") + "/")
+        res = subprocess.run(["sh"], input="logger() { :; }\n" + script + "\nconfigure_dscp_map\n",
+                             text=True, capture_output=True)
+        assert res.returncode == 0 and res.stderr == "", (res.returncode, res.stderr)
+
+    print("PASS DSCP map: IPv4/IPv6 prio 1-3 entries (6-7B nss_dscp_map_parse wire format) and missing-node guard")
+
+
 if __name__ == "__main__":
     test_boot()
     test_ax3000_n2h_tuning()
+    test_dscp_map()
     if len(sys.argv) == 2:
         test_registration(Path(sys.argv[1]))
         test_rps(Path(sys.argv[1]))

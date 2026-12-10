@@ -1,0 +1,33 @@
+From: Redmi AX3000 NSS optimization
+Subject: [PATCH] wifi: ath11k: map DSCP VA (44) and EF (46) to AC_VO TID 6
+
+ath11k_hal_tx_set_dscp_tid_map() programs the hardware TCL DSCP-to-TID
+tables using the legacy DSCP >> 3 mapping, which places DSCP 44
+(VOICE-ADMIT) and DSCP 46 (Expedited Forwarding) into TID 5 (AC_VI).
+Under NSS offload, hostapd's RFC 8325 qos_map_set is never pushed to the
+TCL hardware tables, so NSS-forwarded EF/VA frames land in AC_VI instead
+of AC_VO.
+
+Align DSCP 44 and DSCP 46 to TID 6 (AC_VO) in dscp_tid_map[], matching
+RFC 8325, hostapd qos_map_set, and the NSS priority-3 DSCP queue.
+
+--- a/drivers/net/wireless/ath/ath11k/hal_tx.c
++++ b/drivers/net/wireless/ath/ath11k/hal_tx.c
+@@ -22,6 +22,8 @@
+  * 101000      5
+  * 110000      6
+  * 111000      7
++ *
++ * RFC 8325 overrides: DSCP 44 (VA) and 46 (EF) map to TID 6 (AC_VO).
+  */
+ static const u8 dscp_tid_map[DSCP_TID_MAP_TBL_ENTRY_SIZE] = {
+ 	0, 0, 0, 0, 0, 0, 0, 0,
+@@ -29,7 +31,7 @@ static const u8 dscp_tid_map[DSCP_TID_MAP_TBL_ENTRY_SIZE] = {
+ 	2, 2, 2, 2, 2, 2, 2, 2,
+ 	3, 3, 3, 3, 3, 3, 3, 3,
+ 	4, 4, 4, 4, 4, 4, 4, 4,
+-	5, 5, 5, 5, 5, 5, 5, 5,
++	5, 5, 5, 5, 6, 5, 6, 5,
+ 	6, 6, 6, 6, 6, 6, 6, 6,
+ 	7, 7, 7, 7, 7, 7, 7, 7,
+ };

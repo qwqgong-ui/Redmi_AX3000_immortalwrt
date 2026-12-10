@@ -56,6 +56,8 @@ def test_profile_and_kconfig_merge():
     assert "# CONFIG_KERNEL_MPTCP is not set" in profile
     assert "# CONFIG_KERNEL_NF_CONNTRACK_TIMEOUT is not set" in profile
     assert "CONFIG_KERNEL_SQUASHFS_FRAGMENT_CACHE_SIZE=2" in profile
+    assert "# CONFIG_KERNEL_PREEMPT_NONE is not set" in profile
+    assert "CONFIG_KERNEL_PREEMPT_VOLUNTARY=y" in profile
     assert "CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=64" in profile
     assert "# CONFIG_KERNEL_KALLSYMS is not set" in profile
     assert "# CONFIG_KERNEL_DEVMEM is not set" in profile
@@ -166,7 +168,8 @@ def test_profile_and_kconfig_merge():
             "CONFIG_KERNEL_IP_MROUTE=y",
             "CONFIG_KERNEL_IPV6_MROUTE=y",
             "CONFIG_KERNEL_CC_OPTIMIZE_FOR_PERFORMANCE=y",
-            "CONFIG_KERNEL_PREEMPT_NONE=y",
+            "# CONFIG_KERNEL_PREEMPT_NONE is not set",
+            "CONFIG_KERNEL_PREEMPT_VOLUNTARY=y",
         }
         missing_ow = must_have_openwrt - resolved
         assert not missing_ow, f"Resolved OpenWrt Kconfig missing expected lines: {sorted(missing_ow)}"
@@ -206,6 +209,13 @@ def test_profile_and_kconfig_merge():
     expected_present = {
         "CONFIG_NR_CPUS=2",
         "CONFIG_LOG_BUF_SHIFT=16",
+        "CONFIG_HZ=250",
+        "# CONFIG_HZ_100 is not set",
+        "CONFIG_HZ_250=y",
+        "# CONFIG_PREEMPT_NONE is not set",
+        "# CONFIG_PREEMPT_NONE_BUILD is not set",
+        "CONFIG_PREEMPT_VOLUNTARY=y",
+        "CONFIG_PREEMPT_VOLUNTARY_BUILD=y",
         "# CONFIG_ALLOW_DEV_COREDUMP is not set",
         "# CONFIG_ARM64_CNP is not set",
         "# CONFIG_ARM64_PAN is not set",
@@ -304,10 +314,22 @@ def test_profile_and_kconfig_merge():
     missing = expected_present - lines
     assert not missing, f"Unexpected ipq50xx merged kconfig lines missing: {sorted(missing)}"
     assert "# CONFIG_BLK_DEV_LOOP is not set" not in lines
+    assert "CONFIG_HZ_100=y" not in lines
+    assert "CONFIG_PREEMPT_NONE=y" not in lines
 
     ipq50xx_kcfg = (ROOT / "target/linux/qualcommax/ipq50xx/config-default").read_text()
-    assert "CONFIG_NET_DSA_QCA8K_LEDS_SUPPORT=y" in ipq50xx_kcfg.splitlines()
+    ipq50xx_lines = set(ipq50xx_kcfg.splitlines())
+    assert "CONFIG_NET_DSA_QCA8K_LEDS_SUPPORT=y" in ipq50xx_lines
     assert "# CONFIG_BLK_DEV_LOOP is not set" not in ipq50xx_kcfg
+    assert {
+        "CONFIG_HZ=250",
+        "# CONFIG_HZ_100 is not set",
+        "CONFIG_HZ_250=y",
+        "# CONFIG_PREEMPT_NONE is not set",
+        "# CONFIG_PREEMPT_NONE_BUILD is not set",
+        "CONFIG_PREEMPT_VOLUNTARY=y",
+        "CONFIG_PREEMPT_VOLUNTARY_BUILD=y",
+    } <= ipq50xx_lines, ipq50xx_kcfg
 
     ipq50xx_mk = (ROOT / "target/linux/qualcommax/image/ipq50xx.mk").read_text()
     dev_start = ipq50xx_mk.index("define Device/redmi_ax3000\n")
@@ -335,6 +357,9 @@ def test_ax3000_irq_affinity():
     script_path = ROOT / "target/linux/qualcommax/ipq50xx/base-files/etc/init.d/ax3000-irq-affinity"
     subprocess.run(["sh", "-n", str(script_path)], check=True)
     raw_script = script_path.read_text()
+    assert "-s " not in raw_script or "cmdline" not in raw_script.split("-s ", 1)[1].splitlines()[0], (
+        "Must read procfs cmdline content rather than relying on st_size (-s is always false on /proc)"
+    )
 
     sample_interrupts = (
         "           CPU0       CPU1\n"
@@ -368,15 +393,33 @@ def test_ax3000_irq_affinity():
     cpu1_irqs = (59, 60, 61, 62, 71)
     untouched_irqs = (48, 49, 88, 89)
 
+    kthread_pids = {
+        2384: ("napi/ath11k_ahb0:0-0\n", b""),
+        2388: ("napi/ath11k_ahb0:4-0\n", b""),
+        2493: ("napi/ath11k_pci0:3-0\n", b""),
+    }
+    decoy_pids = {
+        14: ("ksoftirqd/0\n", b""),
+        9999: ("napi/ath11k_ahb0:user\n", b"/usr/bin/fake\0"),
+    }
+
     for case in ("dual-cpu", "cpu1-offline", "other-board", "missing-board"):
         with tempfile.TemporaryDirectory(prefix="ax3000-irq-test-") as tmp:
             base = Path(tmp)
             proc = base / "proc"
             sys_cpu1 = base / "sys/devices/system/cpu/cpu1"
             sysinfo = base / "tmp/sysinfo"
+            stub_bin = base / "bin"
+            taskset_log = base / "taskset.log"
             proc.mkdir(parents=True)
             sys_cpu1.mkdir(parents=True)
             sysinfo.mkdir(parents=True)
+            stub_bin.mkdir(parents=True)
+
+            taskset_stub = stub_bin / "taskset"
+            taskset_stub.write_text(f"#!/bin/sh\necho \"$*\" >> '{taskset_log}'\n")
+            taskset_stub.chmod(0o755)
+            env = dict(os.environ, PATH=f"{stub_bin}:{os.environ.get('PATH', '')}")
 
             if case == "dual-cpu":
                 (sysinfo / "board_name").write_text("redmi,ax3000\n")
@@ -396,13 +439,18 @@ def test_ax3000_irq_affinity():
                 d.mkdir(parents=True)
                 initial = "0\n" if irq == 48 else "1\n" if irq == 49 else "0-1\n"
                 (d / "smp_affinity_list").write_text(initial)
+            for pid, (comm, cmdline) in {**kthread_pids, **decoy_pids}.items():
+                pdir = proc / str(pid)
+                pdir.mkdir(parents=True)
+                (pdir / "comm").write_text(comm)
+                (pdir / "cmdline").write_bytes(cmdline)
 
             script = raw_script.replace("/tmp/sysinfo", str(sysinfo))
             script = script.replace("/proc/", "@PROC@")
             script = script.replace("/sys/", str(base / "sys") + "/")
             script = script.replace("@PROC@", str(proc) + "/")
 
-            res = subprocess.run(["sh"], input=script + "\nstart\n", text=True, capture_output=True)
+            res = subprocess.run(["sh"], input="logger() { :; }\n" + script + "\nstart\n", text=True, capture_output=True, env=env)
             assert res.returncode == 0 and res.stderr == "", (case, res.returncode, res.stderr)
 
             # nss_queue0, nss_queue1, and near-match IRQ names must never be overwritten.
@@ -411,19 +459,25 @@ def test_ax3000_irq_affinity():
             assert (proc / "irq/88/smp_affinity_list").read_text().strip() == "0-1", case
             assert (proc / "irq/89/smp_affinity_list").read_text().strip() == "0-1", case
 
+            start_calls = taskset_log.read_text().splitlines() if taskset_log.exists() else []
             if case == "dual-cpu":
                 for irq in ce_irqs + cpu0_irqs:
                     assert (proc / f"irq/{irq}/smp_affinity_list").read_text().strip() == "0", (case, irq)
                 for irq in cpu1_irqs:
                     assert (proc / f"irq/{irq}/smp_affinity_list").read_text().strip() == "1", (case, irq)
+                assert sorted(start_calls) == sorted(f"-pc 1 {pid}" for pid in kthread_pids), (case, start_calls)
             elif case == "cpu1-offline":
                 for irq in ce_irqs + cpu0_irqs + cpu1_irqs:
                     assert (proc / f"irq/{irq}/smp_affinity_list").read_text().strip() == "0", (case, irq)
+                assert sorted(start_calls) == sorted(f"-pc 0 {pid}" for pid in kthread_pids), (case, start_calls)
             else:
                 for irq in ce_irqs + cpu0_irqs + cpu1_irqs:
                     assert (proc / f"irq/{irq}/smp_affinity_list").read_text().strip() == "0-1", (case, irq)
+                assert start_calls == [], (case, start_calls)
 
-            res_stop = subprocess.run(["sh"], input=script + "\nstop\n", text=True, capture_output=True)
+            if taskset_log.exists():
+                taskset_log.unlink()
+            res_stop = subprocess.run(["sh"], input="logger() { :; }\n" + script + "\nstop\n", text=True, capture_output=True, env=env)
             assert res_stop.returncode == 0 and res_stop.stderr == "", (case, res_stop.stderr)
             expected_stop = "0" if case == "cpu1-offline" else "0-1"
             for irq in cpu0_irqs + cpu1_irqs:
@@ -434,8 +488,53 @@ def test_ax3000_irq_affinity():
                 assert (proc / f"irq/{irq}/smp_affinity_list").read_text().strip() == expected_ce_stop, (case, irq)
             assert (proc / "irq/48/smp_affinity_list").read_text().strip() == "0", case
             assert (proc / "irq/49/smp_affinity_list").read_text().strip() == "1", case
+            stop_calls = taskset_log.read_text().splitlines() if taskset_log.exists() else []
+            if case in ("dual-cpu", "cpu1-offline"):
+                assert sorted(stop_calls) == sorted(f"-pc {expected_stop} {pid}" for pid in kthread_pids), (case, stop_calls)
+            else:
+                assert stop_calls == [], (case, stop_calls)
 
-    print("PASS ax3000-irq-affinity: CPU0 CE/NSS + CPU1 Wi-Fi DP (incl. reo2host-status), CE stays CPU0 on stop, offline/board/exact-name guards")
+    # Verify missing taskset degrades cleanly with a warning log instead of failing.
+    with tempfile.TemporaryDirectory(prefix="ax3000-irq-notaskset-") as tmp:
+        base = Path(tmp)
+        proc = base / "proc"
+        sys_cpu1 = base / "sys/devices/system/cpu/cpu1"
+        sysinfo = base / "tmp/sysinfo"
+        min_bin = base / "bin"
+        log_file = base / "log"
+        proc.mkdir(parents=True)
+        sys_cpu1.mkdir(parents=True)
+        sysinfo.mkdir(parents=True)
+        min_bin.mkdir(parents=True)
+        for tool in ("awk", "cat"):
+            for d in os.environ.get("PATH", "").split(":"):
+                cand = Path(d) / tool
+                if cand.is_file():
+                    (min_bin / tool).symlink_to(cand)
+                    break
+        (sysinfo / "board_name").write_text("redmi,ax3000\n")
+        (sys_cpu1 / "online").write_text("1\n")
+        (proc / "interrupts").write_text(sample_interrupts)
+        for irq in ce_irqs + cpu0_irqs + cpu1_irqs:
+            d = proc / "irq" / str(irq)
+            d.mkdir(parents=True)
+            (d / "smp_affinity_list").write_text("0-1\n")
+        script = raw_script.replace("/tmp/sysinfo", str(sysinfo))
+        script = script.replace("/proc/", "@PROC@")
+        script = script.replace("/sys/", str(base / "sys") + "/")
+        script = script.replace("@PROC@", str(proc) + "/")
+        harness = f"logger() {{ echo \"$*\" >> '{log_file}'; }}\n"
+        res = subprocess.run(
+            ["/bin/sh"],
+            input=harness + script + "\nstart\n",
+            text=True,
+            capture_output=True,
+            env={"PATH": str(min_bin)},
+        )
+        assert res.returncode == 0 and res.stderr == "", (res.returncode, res.stderr)
+        assert "taskset not found" in log_file.read_text(), log_file.read_text()
+
+    print("PASS ax3000-irq-affinity: CPU0 CE/NSS + CPU1 Wi-Fi DP & napi/ath11k_* kthreads, CE stays CPU0 on stop, decoy/missing-taskset/offline/board guards")
 
 
 def test_zram_uci_defaults():
@@ -480,6 +579,8 @@ def test_zram_uci_defaults():
 def test_nss_wifi_rps_and_ecm_ipv6_defaults():
     nss_cfg = (ROOT / "package/network/services/nss-wifi/files/nss-wifi.config").read_text()
     assert "option rps_hash_bitmap '3'" in nss_cfg
+    assert "option n2h_gro_flush_timeout '0'" in nss_cfg
+    assert "option n2h_napi_defer_hard_irqs '0'" in nss_cfg
     ecm_cfg = (ROOT / "package/kernel/qca-nss-ecm/files/ecm.config").read_text()
     assert "option ipv6_enabled '1'" in ecm_cfg
 
@@ -737,6 +838,23 @@ def test_sysctl_conf_syntax():
     assert values["net.ipv4.tcp_rmem"] == "4096 131072 1048576"
     assert values["net.ipv4.tcp_notsent_lowat"] == "65536"
     assert values["net.ipv4.tcp_fastopen"] == "3"
+    assert values["net.core.netdev_budget"] == "300"
+    assert values["net.core.netdev_budget_usecs"] == "8000"
+    assert values["net.core.dev_weight"] == "64"
+    # Verify netdev_budget_usecs respects Linux 6.18 floor (2 * USEC_PER_SEC / CONFIG_HZ)
+    # so BusyBox sysctl -e -p never aborts on -EINVAL before applying trailing conntrack keys.
+    kcfg = (ROOT / "target/linux/qualcommax/ipq50xx/config-default").read_text()
+    hz_match = re.search(r"^CONFIG_HZ=(\d+)$", kcfg, re.M)
+    assert hz_match, "CONFIG_HZ missing from target/linux/qualcommax/ipq50xx/config-default"
+    min_budget_usecs = (2 * 1_000_000) // int(hz_match.group(1))
+    assert int(values["net.core.netdev_budget_usecs"]) >= min_budget_usecs, (
+        values["net.core.netdev_budget_usecs"],
+        min_budget_usecs,
+    )
+    assert values["net.netfilter.nf_conntrack_acct"] == "0"
+    assert values["net.netfilter.nf_conntrack_tcp_timeout_established"] == "1800"
+    assert values["net.netfilter.nf_conntrack_udp_timeout"] == "30"
+    assert values["net.netfilter.nf_conntrack_udp_timeout_stream"] == "60"
     assert int(values["net.core.rmem_default"]) <= int(values["net.core.rmem_max"])
     assert int(values["net.core.wmem_default"]) <= int(values["net.core.wmem_max"])
     rmem_parts = [int(x) for x in values["net.ipv4.tcp_rmem"].split()]

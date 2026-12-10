@@ -387,6 +387,7 @@ function device_htmode_append(config) {
 		let he_mac_cap = phy_capabilities.he_mac_cap;
 
 		config.ieee80211ax = true;
+		set_default(config, 'tx_queue_data2_burst', '2.0');
 
 		if (config.hw_mode == 'a') {
 			/*

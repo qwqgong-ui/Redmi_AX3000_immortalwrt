@@ -86,11 +86,11 @@ configure_n2h_queue_limit() {
 
 configure_n2h_gro_batching() {
 	local config=/proc/sys/dev/nss/n2hcfg
-	local timeout="${1:-20000}" defer="${2:-2}"
+	local timeout="${1:-0}" defer="${2:-0}"
 
 	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || return 0
-	case "$timeout" in ''|*[!0-9]*) timeout=20000 ;; esac
-	case "$defer" in ''|*[!0-9]*) defer=2 ;; esac
+	case "$timeout" in ''|*[!0-9]*) timeout=0 ;; esac
+	case "$defer" in ''|*[!0-9]*) defer=0 ;; esac
 	if [ -w "$config/gro_flush_timeout" ]; then
 		printf '%s\n' "$timeout" > "$config/gro_flush_timeout" || return 1
 	fi
@@ -98,6 +98,30 @@ configure_n2h_gro_batching() {
 		printf '%s\n' "$defer" > "$config/napi_defer_hard_irqs" || return 1
 	fi
 	logger -t nss-wifi "NSS N2H GRO batching set (gro_flush_timeout=$timeout napi_defer_hard_irqs=$defer)"
+}
+
+configure_dscp_map() {
+	local map d applied=0
+
+	# Map standard DSCP classes to NSS hardware priority queues (action=0: NSS_ACCEL, prio=0..3).
+	for map in /proc/sys/dev/nss/ipv4cfg/ipv4_dscp_map /proc/sys/dev/nss/ipv6cfg/ipv6_dscp_map; do
+		[ -w "$map" ] || continue
+		# Priority 3: Voice / Real-time / Control (VA, EF, CS6, CS7)
+		for d in 44 46 48 56; do
+			printf '%s 0 3\n' "$d" > "$map" || return 1
+		done
+		# Priority 2: Interactive / Conferencing / Video (AF31..AF33, CS4, AF41..AF43, CS5)
+		for d in 26 28 30 32 34 36 38 40; do
+			printf '%s 0 2\n' "$d" > "$map" || return 1
+		done
+		# Priority 1: Low-latency Data / SSH / OAM (CS2, AF21..AF23, CS3)
+		for d in 16 18 20 22 24; do
+			printf '%s 0 1\n' "$d" > "$map" || return 1
+		done
+		applied=1
+	done
+	[ "$applied" = 1 ] && logger -t nss-wifi 'NSS IPv4/IPv6 DSCP priority maps configured'
+	return 0
 }
 
 set_ax3000_nss_clock() {
@@ -112,8 +136,8 @@ start() {
 	config_load nss-wifi
 	config_get_bool enabled main enabled 1
 	config_get rps_hash_bitmap main rps_hash_bitmap 3
-	config_get n2h_gro_flush_timeout main n2h_gro_flush_timeout 20000
-	config_get n2h_napi_defer_hard_irqs main n2h_napi_defer_hard_irqs 2
+	config_get n2h_gro_flush_timeout main n2h_gro_flush_timeout 0
+	config_get n2h_napi_defer_hard_irqs main n2h_napi_defer_hard_irqs 0
 
 	# Parameters are sampled when ath11k probes; do not reload live radios.
 	if [ -d /sys/module/ath11k ]; then
@@ -153,6 +177,7 @@ start() {
 		configure_empty_pool_high_water || logger -t nss-wifi 'NSS empty-buffer high-water update failed'
 		configure_n2h_queue_limit || logger -t nss-wifi 'NSS N2H queue-limit update failed'
 		configure_n2h_gro_batching "$n2h_gro_flush_timeout" "$n2h_napi_defer_hard_irqs" || logger -t nss-wifi 'NSS N2H GRO batching update failed'
+		configure_dscp_map || logger -t nss-wifi 'NSS DSCP priority map update failed'
 		prepare_wired_tagging || logger -t nss-wifi 'QCA VLAN tagging not confirmed; wired NSS will stay inactive'
 		# Set up both host queues before any ath11k VDEV can receive traffic.
 		setup_rx_queues "$rps_hash_bitmap" || logger -t nss-wifi 'NSS host RX steering not confirmed; continuing wireless startup'
