@@ -10,6 +10,8 @@
 #include <linux/etherdevice.h>
 #include <linux/if_vlan.h>
 #include <linux/if_bridge.h>
+#include <linux/ip.h>
+#include <linux/ipv6.h>
 #include <linux/debugfs.h>
 #include <linux/seq_file.h>
 #include <linux/workqueue.h>
@@ -237,6 +239,28 @@ static int conduit_attach(struct net_device *dev)
 	return ret;
 }
 
+static bool dsa_nss_skb_wants_gro(struct sk_buff *skb)
+{
+	if (skb->len <= 128)
+		return false;
+
+	if (skb->protocol == htons(ETH_P_IP)) {
+		struct iphdr iph, *ipp;
+
+		ipp = skb_header_pointer(skb, 0, sizeof(iph), &iph);
+		return ipp && ipp->ihl >= 5 && ipp->protocol == IPPROTO_TCP;
+	}
+
+	if (skb->protocol == htons(ETH_P_IPV6)) {
+		struct ipv6hdr ip6h, *ip6p;
+
+		ip6p = skb_header_pointer(skb, 0, sizeof(ip6h), &ip6h);
+		return ip6p && ip6p->nexthdr == IPPROTO_TCP;
+	}
+
+	return false;
+}
+
 /* N2H_BUFFER_PACKET is ingress on this VLAN node. NSS has removed the DSA
  * 802.1Q tag; egress-to-host-device buffers use N2H_BUFFER_PACKET_VIRTUAL.
  * Restore the native tagger's bridge forwarding metadata and RX accounting.
@@ -294,7 +318,7 @@ static void node_receive(struct net_device *dev, struct sk_buff *skb,
 	skb->pkt_type = PACKET_HOST;
 	skb->protocol = eth_type_trans(skb, dev);
 	dev_sw_netstats_rx_add(dev, skb->len + ETH_HLEN);
-	if (napi)
+	if (napi && dsa_nss_skb_wants_gro(skb))
 		napi_gro_receive(napi, skb);
 	else
 		netif_receive_skb(skb);

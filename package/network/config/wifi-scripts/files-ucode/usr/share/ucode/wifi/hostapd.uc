@@ -418,7 +418,7 @@ function device_htmode_append(config) {
 			if (config.he_spr_srg_obss_pd_min_offset != null ||
 			    config.he_spr_srg_obss_pd_max_offset != null)
 				config.he_spr_sr_control |= 1 << 3;
-			if (!config.he_spr_psr_enabled)
+			if (!config.he_spr_psr_enabled && config.he_spr_sr_control !== 0)
 				config.he_spr_sr_control |= 1;
 			append_vars(config, [
 				'he_bss_color', 'he_spr_non_srg_obss_pd_max_offset', 'he_spr_sr_control',

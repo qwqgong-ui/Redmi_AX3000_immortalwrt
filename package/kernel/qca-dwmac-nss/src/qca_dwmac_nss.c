@@ -39,7 +39,10 @@
 #include <linux/device.h>
 #include <linux/etherdevice.h>
 #include <linux/if_vlan.h>
+#include <linux/ip.h>
+#include <linux/ipv6.h>
 #include <linux/netdevice.h>
+#include <net/ipv6.h>
 #include <linux/phy.h>
 #include <linux/rtnetlink.h>
 #include <linux/seq_file.h>
@@ -918,6 +921,41 @@ int nss_dp_quiesce_dma(struct net_device *netdev)
 }
 EXPORT_SYMBOL(nss_dp_quiesce_dma);
 
+static bool dwmac_nss_skb_wants_gro(struct sk_buff *skb)
+{
+	__be16 proto = skb->protocol;
+	int off = 0;
+
+	if (skb->len <= 128)
+		return false;
+
+	if (proto == htons(ETH_P_8021Q) || proto == htons(ETH_P_8021AD)) {
+		struct vlan_hdr vh, *vhp;
+
+		vhp = skb_header_pointer(skb, 0, sizeof(vh), &vh);
+		if (!vhp)
+			return false;
+		proto = vhp->h_vlan_encapsulated_proto;
+		off = VLAN_HLEN;
+	}
+
+	if (proto == htons(ETH_P_IP)) {
+		struct iphdr iph, *ipp;
+
+		ipp = skb_header_pointer(skb, off, sizeof(iph), &iph);
+		return ipp && ipp->ihl >= 5 && ipp->protocol == IPPROTO_TCP;
+	}
+
+	if (proto == htons(ETH_P_IPV6)) {
+		struct ipv6hdr ip6h, *ip6p;
+
+		ip6p = skb_header_pointer(skb, off, sizeof(ip6h), &ip6h);
+		return ip6p && ip6p->nexthdr == NEXTHDR_TCP;
+	}
+
+	return false;
+}
+
 /*
  * N2H receive: every packet the firmware delivers for a registered
  * phys_if lands here (nss-drv NAPI). The netdev is the trunk; delivering
@@ -956,7 +994,10 @@ void nss_dp_receive(struct net_device *netdev, struct sk_buff *skb,
 	 */
 	skb->dev = netdev;
 	skb->protocol = eth_type_trans(skb, netdev);
-	napi_gro_receive(napi, skb);
+	if (napi && dwmac_nss_skb_wants_gro(skb))
+		napi_gro_receive(napi, skb);
+	else
+		netif_receive_skb(skb);
 }
 EXPORT_SYMBOL(nss_dp_receive);
 

@@ -100,6 +100,44 @@ configure_n2h_gro_batching() {
 	logger -t nss-wifi "NSS N2H GRO batching set (gro_flush_timeout=$timeout napi_defer_hard_irqs=$defer)"
 }
 
+configure_n2h_mitigation() {
+	local config=/proc/sys/dev/nss/n2hcfg
+	local mitigation="${1:-0}"
+
+	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || return 0
+	case "$mitigation" in ''|*[!0-9]*) mitigation=0 ;; esac
+	[ "$mitigation" = 0 ] || return 0
+	[ -w "$config/mitigation_core0" ] || return 0
+	printf '%s\n' 0 > "$config/mitigation_core0" || return 1
+	logger -t nss-wifi 'NSS N2H core0 mitigation disabled'
+}
+
+configure_rps_pri_map() {
+	local map="${1:-3 1}"
+	local pri core
+
+	[ -w /proc/sys/dev/nss/rps/pri_map ] || return 0
+	set -- $map
+	while [ "$#" -ge 2 ]; do
+		pri="$1"
+		core="$2"
+		shift 2
+		case "$pri" in 0|1|2|3) ;; *) continue ;; esac
+		case "$core" in
+			-1|0) ;;
+			1)
+				[ -d /sys/devices/system/cpu/cpu1 ] || continue
+				if [ -r /sys/devices/system/cpu/cpu1/online ]; then
+					[ "$(cat /sys/devices/system/cpu/cpu1/online)" = 1 ] || continue
+				fi
+				;;
+			*) continue ;;
+		esac
+		printf '%s %s\n' "$pri" "$core" > /proc/sys/dev/nss/rps/pri_map || return 1
+	done
+	logger -t nss-wifi "NSS RPS priority map configured ($map)"
+}
+
 configure_dscp_map() {
 	local map d applied=0
 
@@ -131,13 +169,15 @@ set_ax3000_nss_clock() {
 }
 
 start() {
-	local enabled rps_hash_bitmap n2h_gro_flush_timeout n2h_napi_defer_hard_irqs ready=0 attempts=0 failed=0
+	local enabled rps_hash_bitmap n2h_gro_flush_timeout n2h_napi_defer_hard_irqs n2h_mitigation_core0 rps_pri_map ready=0 attempts=0 failed=0
 	. /lib/functions.sh
 	config_load nss-wifi
 	config_get_bool enabled main enabled 1
 	config_get rps_hash_bitmap main rps_hash_bitmap 3
 	config_get n2h_gro_flush_timeout main n2h_gro_flush_timeout 0
 	config_get n2h_napi_defer_hard_irqs main n2h_napi_defer_hard_irqs 0
+	config_get n2h_mitigation_core0 main n2h_mitigation_core0 0
+	config_get rps_pri_map main rps_pri_map '3 1'
 
 	# Parameters are sampled when ath11k probes; do not reload live radios.
 	if [ -d /sys/module/ath11k ]; then
@@ -177,10 +217,12 @@ start() {
 		configure_empty_pool_high_water || logger -t nss-wifi 'NSS empty-buffer high-water update failed'
 		configure_n2h_queue_limit || logger -t nss-wifi 'NSS N2H queue-limit update failed'
 		configure_n2h_gro_batching "$n2h_gro_flush_timeout" "$n2h_napi_defer_hard_irqs" || logger -t nss-wifi 'NSS N2H GRO batching update failed'
+		configure_n2h_mitigation "$n2h_mitigation_core0" || logger -t nss-wifi 'NSS N2H core0 mitigation update failed'
 		configure_dscp_map || logger -t nss-wifi 'NSS DSCP priority map update failed'
 		prepare_wired_tagging || logger -t nss-wifi 'QCA VLAN tagging not confirmed; wired NSS will stay inactive'
 		# Set up both host queues before any ath11k VDEV can receive traffic.
 		setup_rx_queues "$rps_hash_bitmap" || logger -t nss-wifi 'NSS host RX steering not confirmed; continuing wireless startup'
+		configure_rps_pri_map "$rps_pri_map" || logger -t nss-wifi 'NSS RPS priority map update failed'
 		# Register bridge notifications before netifd creates wireless members.
 		modprobe qca-nss-bridge-mgr || failed=1
 		# Optional managers must see a ready core before netifd creates sessions.

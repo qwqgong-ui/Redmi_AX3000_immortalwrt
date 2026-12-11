@@ -1,0 +1,106 @@
+From: Redmi AX3000 NSS optimization
+Subject: [PATCH] wifi: ath11k: reduce SRNG interrupt coalescing latency
+
+Default ath11k SRNG interrupt mitigation holds TX/RX completions up to
+1000/500 us and 256/128 frames, and other rings (REO status, RXDMA dst)
+up to 256 us. Lower the defaults to 16 frames and 128/128/64 us (exact
+8 us hardware ticks) while exposing 0644 module parameters for runtime
+tuning and A/B validation.
+
+--- a/drivers/net/wireless/ath/ath11k/hal.h
++++ b/drivers/net/wireless/ath/ath11k/hal.h
+@@ -644,14 +644,14 @@ struct hal_srng {
+ };
+ 
+ /* Interrupt mitigation - Batch threshold in terms of number of frames */
+-#define HAL_SRNG_INT_BATCH_THRESHOLD_TX 256
+-#define HAL_SRNG_INT_BATCH_THRESHOLD_RX 128
++#define HAL_SRNG_INT_BATCH_THRESHOLD_TX 16
++#define HAL_SRNG_INT_BATCH_THRESHOLD_RX 16
+ #define HAL_SRNG_INT_BATCH_THRESHOLD_OTHER 1
+ 
+ /* Interrupt mitigation - timer threshold in us */
+-#define HAL_SRNG_INT_TIMER_THRESHOLD_TX 1000
+-#define HAL_SRNG_INT_TIMER_THRESHOLD_RX 500
+-#define HAL_SRNG_INT_TIMER_THRESHOLD_OTHER 256
++#define HAL_SRNG_INT_TIMER_THRESHOLD_TX 128
++#define HAL_SRNG_INT_TIMER_THRESHOLD_RX 128
++#define HAL_SRNG_INT_TIMER_THRESHOLD_OTHER 64
+ 
+ /* HW SRNG configuration table */
+ struct hal_srng_config {
+--- a/drivers/net/wireless/ath/ath11k/dp.c
++++ b/drivers/net/wireless/ath/ath11k/dp.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <linux/export.h>
++#include <linux/module.h>
+ #include "core.h"
+ #include "dp_tx.h"
+ #include "hal_tx.h"
+@@ -13,6 +14,26 @@
+ #include "dp_rx.h"
+ #include "peer.h"
+ 
++static unsigned int srng_tx_batch = HAL_SRNG_INT_BATCH_THRESHOLD_TX;
++module_param(srng_tx_batch, uint, 0644);
++MODULE_PARM_DESC(srng_tx_batch, "TX completion SRNG interrupt batch threshold");
++
++static unsigned int srng_rx_batch = HAL_SRNG_INT_BATCH_THRESHOLD_RX;
++module_param(srng_rx_batch, uint, 0644);
++MODULE_PARM_DESC(srng_rx_batch, "RX destination SRNG interrupt batch threshold");
++
++static unsigned int srng_tx_timer_us = HAL_SRNG_INT_TIMER_THRESHOLD_TX;
++module_param(srng_tx_timer_us, uint, 0644);
++MODULE_PARM_DESC(srng_tx_timer_us, "TX completion SRNG interrupt timer threshold (us)");
++
++static unsigned int srng_rx_timer_us = HAL_SRNG_INT_TIMER_THRESHOLD_RX;
++module_param(srng_rx_timer_us, uint, 0644);
++MODULE_PARM_DESC(srng_rx_timer_us, "RX/buf SRNG interrupt timer threshold (us)");
++
++static unsigned int srng_other_timer_us = HAL_SRNG_INT_TIMER_THRESHOLD_OTHER;
++module_param(srng_other_timer_us, uint, 0644);
++MODULE_PARM_DESC(srng_other_timer_us, "Other SRNG interrupt timer threshold (us)");
++
+ static void ath11k_dp_htt_htc_tx_complete(struct ath11k_base *ab,
+ 					  struct sk_buff *skb)
+ {
+@@ -290,23 +311,23 @@ int ath11k_dp_srng_setup(struct ath11k_b
+ 	switch (type) {
+ 	case HAL_REO_DST:
+ 		params.intr_batch_cntr_thres_entries =
+-					HAL_SRNG_INT_BATCH_THRESHOLD_RX;
+-		params.intr_timer_thres_us = HAL_SRNG_INT_TIMER_THRESHOLD_RX;
++					srng_rx_batch;
++		params.intr_timer_thres_us = srng_rx_timer_us;
+ 		break;
+ 	case HAL_RXDMA_BUF:
+ 	case HAL_RXDMA_MONITOR_BUF:
+ 	case HAL_RXDMA_MONITOR_STATUS:
+ 		params.low_threshold = num_entries >> 3;
+ 		params.flags |= HAL_SRNG_FLAGS_LOW_THRESH_INTR_EN;
+ 		params.intr_batch_cntr_thres_entries = 0;
+-		params.intr_timer_thres_us = HAL_SRNG_INT_TIMER_THRESHOLD_RX;
++		params.intr_timer_thres_us = srng_rx_timer_us;
+ 		break;
+ 	case HAL_WBM2SW_RELEASE:
+ 		if (ring_num < 3) {
+ 			params.intr_batch_cntr_thres_entries =
+-					HAL_SRNG_INT_BATCH_THRESHOLD_TX;
++					srng_tx_batch;
+ 			params.intr_timer_thres_us =
+-					HAL_SRNG_INT_TIMER_THRESHOLD_TX;
++					srng_tx_timer_us;
+ 			break;
+ 		}
+ 		/* follow through when ring_num >= 3 */
+@@ -325,7 +346,7 @@ int ath11k_dp_srng_setup(struct ath11k_b
+ 	case HAL_RXDMA_MONITOR_DESC:
+ 		params.intr_batch_cntr_thres_entries =
+ 					HAL_SRNG_INT_BATCH_THRESHOLD_OTHER;
+-		params.intr_timer_thres_us = HAL_SRNG_INT_TIMER_THRESHOLD_OTHER;
++		params.intr_timer_thres_us = srng_other_timer_us;
+ 		break;
+ 	case HAL_RXDMA_DIR_BUF:
+ 		break;

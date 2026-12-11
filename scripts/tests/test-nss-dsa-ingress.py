@@ -8,7 +8,12 @@ helpers = runpy.run_path(str(ROOT / 'scripts/tests/test-nss-relay.py'))
 source = (ROOT / 'package/kernel/qca-dsa-nss/src/qca_dsa_nss.c').read_text()
 SHIM = helpers['LIST'] + r'''
 typedef uint16_t u16;
+typedef uint16_t __be16;
 #define ETH_HLEN 14
+#define ETH_P_IP 0x0800
+#define ETH_P_IPV6 0x86DD
+#define IPPROTO_TCP 6
+#define IPPROTO_UDP 17
 #define PACKET_HOST 0
 #define DSA_NSS_MAX_NODES 2
 #define NOTIFY_DONE 0
@@ -20,6 +25,9 @@ typedef uint16_t u16;
 #define pr_warn_ratelimited(...) ((void)0)
 #define READ_ONCE(x) (x)
 #define smp_load_acquire(p) (*(p))
+static inline __be16 htons(uint16_t x) { return (uint16_t)((x >> 8) | (x << 8)); }
+struct iphdr { uint8_t ihl; uint8_t protocol; };
+struct ipv6hdr { uint8_t nexthdr; };
 enum dsa_nss_phase { DSA_NSS_FREE, DSA_NSS_CONFIGURING, DSA_NSS_READY,
 	DSA_NSS_REVOKING, DSA_NSS_UNKNOWN };
 struct net_device;
@@ -27,7 +35,7 @@ struct dsa_bridge { bool tx_fwd_offload;unsigned vbid; };
 struct dsa_switch { unsigned index; };
 struct dsa_port { struct dsa_port *cpu_dp;struct net_device *conduit;struct dsa_bridge *bridge;struct dsa_switch *ds;unsigned index; };
 struct net_device { struct dsa_port *dp;unsigned ifnum,bytes,packets,drops;char *name;bool dp_ready; };
-struct sk_buff { struct net_device *dev;unsigned len,pkt_type,protocol;bool offload_fwd_mark; };
+struct sk_buff { struct net_device *dev;unsigned len,pkt_type,protocol;bool offload_fwd_mark;__be16 next_proto;const void *hdr;unsigned hdr_len; };
 struct napi_struct { int dummy; };
 struct { struct net_device *dev;bool handler;int phys_if,ifnum;u16 vid;enum dsa_nss_phase phase; } nodes[DSA_NSS_MAX_NODES];
 static int table_lock,owner_lock,rcu_depth,delivered,gro_delivered,dropped,disable_result,disable_calls,requeues;
@@ -51,7 +59,12 @@ static unsigned dsa_tag_8021q_bridge_vid(unsigned vbid) { return 1000+vbid; }
 static unsigned dsa_tag_8021q_standalone_vid(struct dsa_port *dp) { return 3000+dp->index; }
 static struct net_device *dsa_tag_8021q_find_user(struct net_device *d,int port,int sw,int vid,int vbid) { return bound; }
 static bool pskb_may_pull(struct sk_buff *skb,unsigned n) { return skb->len>=n; }
-static unsigned eth_type_trans(struct sk_buff *skb,struct net_device *dev) { assert(skb->len>=14);skb->len-=14;return 0x800; }
+static unsigned eth_type_trans(struct sk_buff *skb,struct net_device *dev) { assert(skb->len>=14);skb->len-=14;return skb->next_proto ? skb->next_proto : htons(ETH_P_IP); }
+static void *skb_header_pointer(const struct sk_buff *skb,int offset,int len,void *buffer) {
+	if (!skb->hdr || offset < 0 || (unsigned)(offset + len) > skb->hdr_len) return NULL;
+	memcpy(buffer, (const char *)skb->hdr + offset, (size_t)len);
+	return buffer;
+}
 static void dev_sw_netstats_rx_add(struct net_device *dev,unsigned len) { dev->bytes+=len;dev->packets++; }
 static void dev_core_stats_rx_dropped_inc(struct net_device *dev) { dev->drops++; }
 static void netif_receive_skb(struct sk_buff *skb) { assert(rcu_depth&&skb->pkt_type==PACKET_HOST);received=skb->dev;received_mark=skb->offload_fwd_mark;delivered++; }
@@ -68,7 +81,14 @@ static int notifier_from_errno(int e) { return e; }
 static void mod_delayed_work(void *w,int *work,int time) { requeues++; }
 '''
 TEST = r'''
-static struct sk_buff packet(void) { return (struct sk_buff){.len=100,.pkt_type=3,.offload_fwd_mark=true}; }
+static struct iphdr tcp4_hdr = {.ihl=5,.protocol=IPPROTO_TCP};
+static struct iphdr udp4_hdr = {.ihl=5,.protocol=IPPROTO_UDP};
+static struct ipv6hdr tcp6_hdr = {.nexthdr=IPPROTO_TCP};
+static struct ipv6hdr udp6_hdr = {.nexthdr=IPPROTO_UDP};
+static struct sk_buff packet(void) { return (struct sk_buff){.len=100,.pkt_type=3,.offload_fwd_mark=true,.next_proto=htons(ETH_P_IP),.hdr=&tcp4_hdr,.hdr_len=sizeof(tcp4_hdr)}; }
+static struct sk_buff packet_ex(unsigned len, __be16 proto, const void *hdr, unsigned hdr_len) {
+	return (struct sk_buff){.len=len,.pkt_type=3,.offload_fwd_mark=true,.next_proto=proto,.hdr=hdr,.hdr_len=hdr_len};
+}
 int main(void) {
  struct net_device conduit0={.ifnum=0,.name="eth0",.dp_ready=true};
  struct net_device conduit={.ifnum=2,.name="eth1",.dp_ready=true},a={.name="lan1"},b={.name="lan2"};
@@ -84,18 +104,34 @@ int main(void) {
  bound=&a;
  struct sk_buff skb=packet();node_receive(&a,&skb,NULL);
  assert(delivered==1&&gro_delivered==0&&received==&a&&received_mark&&a.bytes==100&&!rcu_depth);
+ /* Small TCP (<=128B after L2 pull) bypasses GRO even with NAPI present. */
  skb=packet();node_receive(&a,&skb,&napi);
- assert(delivered==2&&gro_delivered==1&&received==&a&&received_mark&&a.bytes==200&&!rcu_depth);
+ assert(delivered==2&&gro_delivered==0&&received==&a&&received_mark&&a.bytes==200&&!rcu_depth);
+ /* Large IPv4 TCP (>128B) uses napi_gro_receive when NAPI is present. */
+ skb=packet_ex(200,htons(ETH_P_IP),&tcp4_hdr,sizeof(tcp4_hdr));node_receive(&a,&skb,&napi);
+ assert(delivered==3&&gro_delivered==1&&received==&a&&received_mark&&a.bytes==400&&!rcu_depth);
+ /* Large IPv4 UDP (>128B) bypasses GRO to netif_receive_skb. */
+ skb=packet_ex(200,htons(ETH_P_IP),&udp4_hdr,sizeof(udp4_hdr));node_receive(&a,&skb,&napi);
+ assert(delivered==4&&gro_delivered==1&&received==&a&&a.bytes==600&&!rcu_depth);
+ /* Large IPv6 TCP (>128B) uses napi_gro_receive. */
+ skb=packet_ex(200,htons(ETH_P_IPV6),&tcp6_hdr,sizeof(tcp6_hdr));node_receive(&a,&skb,&napi);
+ assert(delivered==5&&gro_delivered==2&&received==&a&&a.bytes==800&&!rcu_depth);
+ /* Large IPv6 UDP (>128B) bypasses GRO to netif_receive_skb. */
+ skb=packet_ex(200,htons(ETH_P_IPV6),&udp6_hdr,sizeof(udp6_hdr));node_receive(&a,&skb,&napi);
+ assert(delivered==6&&gro_delivered==2&&received==&a&&a.bytes==1000&&!rcu_depth);
+ /* Large IPv4 TCP with NULL NAPI falls back to netif_receive_skb. */
+ skb=packet_ex(200,htons(ETH_P_IP),&tcp4_hdr,sizeof(tcp4_hdr));node_receive(&a,&skb,NULL);
+ assert(delivered==7&&gro_delivered==2&&received==&a&&a.bytes==1200&&!rcu_depth);
  nodes[0].vid=1002;skb=packet();node_receive(&a,&skb,NULL);
- assert(dropped==1&&a.drops==1&&delivered==2);
+ assert(dropped==1&&a.drops==1&&delivered==7);
  nodes[0].vid=1001;bound=&b;skb=packet();node_receive(&a,&skb,NULL);
- assert(delivered==3&&received==&b&&received_mark&&b.bytes==100);
+ assert(delivered==8&&received==&b&&received_mark&&b.bytes==100);
  pb.bridge=&other;skb=packet();node_receive(&a,&skb,NULL);
- assert(dropped==2&&delivered==3);
+ assert(dropped==2&&delivered==8);
  pa.bridge=NULL;bound=&a;nodes[0].vid=3001;skb=packet();node_receive(&a,&skb,NULL);
- assert(delivered==4&&!received_mark&&a.bytes==300);
+ assert(delivered==9&&!received_mark&&a.bytes==1300);
  nodes[0].handler=false;skb=packet();node_receive(&a,&skb,NULL);
- assert(dropped==3&&delivered==4);
+ assert(dropped==3&&delivered==9);
  /* Lockless RCU qca_dsa_nss_if_num across dual conduits, phase transitions, and gates. */
  assert(qca_dsa_nss_if_num(&conduit,3001)==-1); /* pause_fn not acquired yet */
  pause_fn=dummy_pause;
@@ -123,7 +159,8 @@ int main(void) {
  return 0;
 }
 '''
-helpers['c_test']('actual DSA ingress & lockless RCU lookup: GRO/NAPI, bridge/standalone flags, VID/dual-conduit ownership, STP designated port, L2 RX accounting and VLAN pre-revoke',
-                  SHIM + helpers['function'](source, 'node_receive') +
+helpers['c_test']('actual DSA ingress & lockless RCU lookup: TCP>128B GRO / non-TCP & <=128B bypass, bridge/standalone flags, VID/dual-conduit ownership, STP designated port, L2 RX accounting and VLAN pre-revoke',
+                  SHIM + helpers['function'](source, 'dsa_nss_skb_wants_gro') +
+                  helpers['function'](source, 'node_receive') +
                   helpers['function'](source, 'qca_dsa_nss_if_num') +
                   helpers['function'](source, 'switchdev_event') + TEST)

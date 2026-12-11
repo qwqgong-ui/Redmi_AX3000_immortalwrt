@@ -500,7 +500,7 @@ mac80211_hostapd_setup_base() {
 			[ -n "$he_spr_srg_partial_bssid" ] && \
 				append base_cfg "he_spr_srg_partial_bssid=$he_spr_srg_partial_bssid" "$N"
 			[ "$he_spr_psr_enabled" -gt 0 ] && he_spr_psr_enabled=$((0x${he_phy_cap:14:2} & 0x1))
-			[ "$he_spr_psr_enabled" -gt 0 ] || he_spr_sr_control=$((he_spr_sr_control | (1 << 0)))
+			[ "$he_spr_psr_enabled" -gt 0 ] || [ "$he_spr_sr_control" = 0 ] || he_spr_sr_control=$((he_spr_sr_control | (1 << 0)))
 			append base_cfg "he_spr_sr_control=$he_spr_sr_control" "$N"
 		else
 			append base_cfg "he_bss_color_disabled=1" "$N"

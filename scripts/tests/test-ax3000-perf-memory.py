@@ -57,7 +57,8 @@ def test_profile_and_kconfig_merge():
     assert "# CONFIG_KERNEL_NF_CONNTRACK_TIMEOUT is not set" in profile
     assert "CONFIG_KERNEL_SQUASHFS_FRAGMENT_CACHE_SIZE=2" in profile
     assert "# CONFIG_KERNEL_PREEMPT_NONE is not set" in profile
-    assert "CONFIG_KERNEL_PREEMPT_VOLUNTARY=y" in profile
+    assert "# CONFIG_KERNEL_PREEMPT_VOLUNTARY is not set" in profile
+    assert "CONFIG_KERNEL_PREEMPT=y" in profile
     assert "CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=64" in profile
     assert "# CONFIG_KERNEL_KALLSYMS is not set" in profile
     assert "# CONFIG_KERNEL_DEVMEM is not set" in profile
@@ -169,10 +170,12 @@ def test_profile_and_kconfig_merge():
             "CONFIG_KERNEL_IPV6_MROUTE=y",
             "CONFIG_KERNEL_CC_OPTIMIZE_FOR_PERFORMANCE=y",
             "# CONFIG_KERNEL_PREEMPT_NONE is not set",
-            "CONFIG_KERNEL_PREEMPT_VOLUNTARY=y",
+            "# CONFIG_KERNEL_PREEMPT_VOLUNTARY is not set",
+            "CONFIG_KERNEL_PREEMPT=y",
         }
         missing_ow = must_have_openwrt - resolved
         assert not missing_ow, f"Resolved OpenWrt Kconfig missing expected lines: {sorted(missing_ow)}"
+        assert "CONFIG_KERNEL_PREEMPT_RT=y" not in resolved, "PREEMPT_RT must not be enabled"
         assert not any("CONFIG_KERNEL_MEMCG=" in line for line in resolved), "MEMCG must not be enabled"
         assert not any("CONFIG_KERNEL_CGROUP_" in line and "=y" in line for line in resolved), "CGROUP controllers must not be enabled"
 
@@ -209,13 +212,22 @@ def test_profile_and_kconfig_merge():
     expected_present = {
         "CONFIG_NR_CPUS=2",
         "CONFIG_LOG_BUF_SHIFT=16",
-        "CONFIG_HZ=250",
+        "CONFIG_HZ=1000",
         "# CONFIG_HZ_100 is not set",
-        "CONFIG_HZ_250=y",
+        "# CONFIG_HZ_250 is not set",
+        "CONFIG_HZ_1000=y",
         "# CONFIG_PREEMPT_NONE is not set",
         "# CONFIG_PREEMPT_NONE_BUILD is not set",
-        "CONFIG_PREEMPT_VOLUNTARY=y",
-        "CONFIG_PREEMPT_VOLUNTARY_BUILD=y",
+        "CONFIG_PREEMPT=y",
+        "CONFIG_PREEMPT_BUILD=y",
+        "CONFIG_PREEMPT_COUNT=y",
+        "CONFIG_PREEMPTION=y",
+        "CONFIG_PREEMPT_RCU=y",
+        "# CONFIG_PREEMPT_VOLUNTARY is not set",
+        "# CONFIG_PREEMPT_VOLUNTARY_BUILD is not set",
+        "# CONFIG_CPU_IDLE_GOV_MENU is not set",
+        "CONFIG_CPU_IDLE_GOV_TEO=y",
+        "# CONFIG_WQ_POWER_EFFICIENT_DEFAULT is not set",
         "# CONFIG_ALLOW_DEV_COREDUMP is not set",
         "# CONFIG_ARM64_CNP is not set",
         "# CONFIG_ARM64_PAN is not set",
@@ -315,20 +327,31 @@ def test_profile_and_kconfig_merge():
     assert not missing, f"Unexpected ipq50xx merged kconfig lines missing: {sorted(missing)}"
     assert "# CONFIG_BLK_DEV_LOOP is not set" not in lines
     assert "CONFIG_HZ_100=y" not in lines
+    assert "CONFIG_HZ_250=y" not in lines
     assert "CONFIG_PREEMPT_NONE=y" not in lines
+    assert "CONFIG_PREEMPT_VOLUNTARY=y" not in lines
 
     ipq50xx_kcfg = (ROOT / "target/linux/qualcommax/ipq50xx/config-default").read_text()
     ipq50xx_lines = set(ipq50xx_kcfg.splitlines())
     assert "CONFIG_NET_DSA_QCA8K_LEDS_SUPPORT=y" in ipq50xx_lines
     assert "# CONFIG_BLK_DEV_LOOP is not set" not in ipq50xx_kcfg
     assert {
-        "CONFIG_HZ=250",
+        "CONFIG_HZ=1000",
         "# CONFIG_HZ_100 is not set",
-        "CONFIG_HZ_250=y",
+        "# CONFIG_HZ_250 is not set",
+        "CONFIG_HZ_1000=y",
         "# CONFIG_PREEMPT_NONE is not set",
         "# CONFIG_PREEMPT_NONE_BUILD is not set",
-        "CONFIG_PREEMPT_VOLUNTARY=y",
-        "CONFIG_PREEMPT_VOLUNTARY_BUILD=y",
+        "CONFIG_PREEMPT=y",
+        "CONFIG_PREEMPT_BUILD=y",
+        "CONFIG_PREEMPT_COUNT=y",
+        "CONFIG_PREEMPTION=y",
+        "CONFIG_PREEMPT_RCU=y",
+        "# CONFIG_PREEMPT_VOLUNTARY is not set",
+        "# CONFIG_PREEMPT_VOLUNTARY_BUILD is not set",
+        "# CONFIG_CPU_IDLE_GOV_MENU is not set",
+        "CONFIG_CPU_IDLE_GOV_TEO=y",
+        "# CONFIG_WQ_POWER_EFFICIENT_DEFAULT is not set",
     } <= ipq50xx_lines, ipq50xx_kcfg
 
     ipq50xx_mk = (ROOT / "target/linux/qualcommax/image/ipq50xx.mk").read_text()
@@ -343,7 +366,11 @@ def test_profile_and_kconfig_merge():
         "slub_max_order=1 missing from ipq5000-ax3000.dts bootargs-append"
     )
     assert "swiotlb=64" not in dts, "Zero-benefit swiotlb=64 must not be present in ipq5000-ax3000.dts"
-    assert dts.count("eee-broken-1000t;") >= 2, "eee-broken-1000t missing on ge_phy / qca8337_4"
+    assert dts.count("eee-broken-1000t;") >= 6, "eee-broken-1000t missing on ge_phy / qca8337_0..4"
+    wifi0_m = re.search(r"&wifi\s*\{([^}]*)\}", dts, re.S)
+    wifi1_m = re.search(r"&wifi1\s*\{([^}]*)\}", dts, re.S)
+    assert wifi0_m and "nss-radio-priority = <1>;" in wifi0_m.group(1), dts
+    assert wifi1_m and "nss-radio-priority" not in wifi1_m.group(1), wifi1_m.group(1)
     wan_port_m = re.search(r"ethernet-port@4\s*\{([^}]*)\}", dts, re.S)
     assert wan_port_m, "ethernet-port@4 missing from ipq5000-ax3000.dts"
     wan_port = wan_port_m.group(1)
@@ -579,10 +606,13 @@ def test_zram_uci_defaults():
 def test_nss_wifi_rps_and_ecm_ipv6_defaults():
     nss_cfg = (ROOT / "package/network/services/nss-wifi/files/nss-wifi.config").read_text()
     assert "option rps_hash_bitmap '3'" in nss_cfg
+    assert "option rps_pri_map '3 1'" in nss_cfg
     assert "option n2h_gro_flush_timeout '0'" in nss_cfg
     assert "option n2h_napi_defer_hard_irqs '0'" in nss_cfg
+    assert "option n2h_mitigation_core0 '0'" in nss_cfg
     ecm_cfg = (ROOT / "package/kernel/qca-nss-ecm/files/ecm.config").read_text()
     assert "option ipv6_enabled '1'" in ecm_cfg
+    assert "option dscp_classifier '1'" in ecm_cfg
 
     nss_init_path = ROOT / "package/network/services/nss-wifi/files/nss-wifi.init"
     ecm_init_path = ROOT / "package/kernel/qca-nss-ecm/files/qca-nss-ecm.init"
@@ -620,6 +650,44 @@ def test_nss_wifi_rps_and_ecm_ipv6_defaults():
             assert res.returncode == 0, (arg, res.stderr)
             assert (rps / "hash_bitmap").read_text().strip() == expected, (arg, expected)
             assert (rps / "enable").read_text().strip() == "1", arg
+
+    # Verify configure_n2h_mitigation (0 writes 0 on redmi,ax3000; 1 leaves boot default untouched; sibling skipped)
+    # and configure_rps_pri_map ('3 0' writes '3 0', '3 1' skips offline cpu1).
+    for board, mit_arg, cpu1_online, pri_arg, exp_mit, exp_pri in (
+        ("redmi,ax3000", "0", "1", "3 0", "0", "3 0"),
+        ("redmi,ax3000", "1", "1", "3 1", "1", "3 1"),
+        ("redmi,ax3000", "0", "0", "3 1", "0", "unchanged"),
+        ("xiaomi,ax6000", "0", "1", "3 0", "1", "3 0"),
+    ):
+        with tempfile.TemporaryDirectory(prefix="nss-mit-pri-") as tmp:
+            base = Path(tmp)
+            sysinfo = base / "tmp/sysinfo"
+            sysinfo.mkdir(parents=True)
+            (sysinfo / "board_name").write_text(board + "\n")
+            cpu = base / "sys/devices/system/cpu/cpu1"
+            cpu.mkdir(parents=True)
+            (cpu / "online").write_text(cpu1_online + "\n")
+            proc = base / "proc"
+            n2h = proc / "sys/dev/nss/n2hcfg"
+            rps = proc / "sys/dev/nss/rps"
+            n2h.mkdir(parents=True)
+            rps.mkdir(parents=True)
+            (n2h / "mitigation_core0").write_text("1\n")
+            (rps / "pri_map").write_text("unchanged\n")
+            script = raw_nss.replace(". /lib/functions.sh", ":")
+            script = script.replace("/tmp/sysinfo", str(sysinfo))
+            script = script.replace("/proc/", "@PROC@")
+            script = script.replace("/sys/", str(base / "sys") + "/")
+            script = script.replace("@PROC@", str(proc) + "/")
+            res = subprocess.run(
+                ["sh"],
+                input=f"logger() {{ :; }}\n{script}\nconfigure_n2h_mitigation '{mit_arg}'\nconfigure_rps_pri_map '{pri_arg}'\n",
+                text=True,
+                capture_output=True,
+            )
+            assert res.returncode == 0, (board, mit_arg, pri_arg, res.stderr)
+            assert (n2h / "mitigation_core0").read_text().strip() == exp_mit, (board, mit_arg)
+            assert (rps / "pri_map").read_text().strip() == exp_pri, (board, cpu1_online, pri_arg)
 
     # Verify ECM honors ipv6_enabled default=1 and explicit ipv6_enabled=0.
     raw_ecm = ecm_init_path.read_text()
@@ -839,7 +907,7 @@ def test_sysctl_conf_syntax():
     assert values["net.ipv4.tcp_notsent_lowat"] == "65536"
     assert values["net.ipv4.tcp_fastopen"] == "3"
     assert values["net.core.netdev_budget"] == "300"
-    assert values["net.core.netdev_budget_usecs"] == "8000"
+    assert values["net.core.netdev_budget_usecs"] == "2000"
     assert values["net.core.dev_weight"] == "64"
     # Verify netdev_budget_usecs respects Linux 6.18 floor (2 * USEC_PER_SEC / CONFIG_HZ)
     # so BusyBox sysctl -e -p never aborts on -EINVAL before applying trailing conntrack keys.
@@ -1880,6 +1948,317 @@ printf() {{
     print("PASS sysupgrade deadlock & DSA tagging: 0958g qca_dwmac_dp_reopen, dwmac-nss closing_nb, dsa-nss in_owner_op, nss-wifi -EBUSY quiesce-retry")
 
 
+def test_ax3000_latency_opt_and_fastlane():
+    # 1. hostapd.uc + mac80211.sh preserve explicit he_spr_sr_control=0 while keeping default 3.
+    hostapd_uc = (ROOT / "package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/hostapd.uc").read_text()
+    assert "if (!config.he_spr_psr_enabled && config.he_spr_sr_control !== 0)" in hostapd_uc
+    mac_sh = (ROOT / "package/network/config/wifi-scripts/files/lib/netifd/wireless/mac80211.sh").read_text()
+    assert '[ "$he_spr_psr_enabled" -gt 0 ] || [ "$he_spr_sr_control" = 0 ] || he_spr_sr_control=$((he_spr_sr_control | (1 << 0)))' in mac_sh
+    for sr_in, sr_exp in (("0", "0"), ("3", "3"), ("2", "3")):
+        res = subprocess.run(
+            ["sh", "-c", f'he_spr_psr_enabled=0; he_spr_sr_control={sr_in}; '
+             '[ "$he_spr_psr_enabled" -gt 0 ] || [ "$he_spr_sr_control" = 0 ] || he_spr_sr_control=$((he_spr_sr_control | (1 << 0))); '
+             'printf "%s" "$he_spr_sr_control"'],
+            text=True, capture_output=True, check=True,
+        )
+        assert res.stdout == sr_exp, (sr_in, res.stdout, sr_exp)
+
+    # 2. nss-edma.qos tree_sig() detects target/interval edits while converging 13992us == 14ms.
+    qos_text = (ROOT / "package/network/services/sqm-scripts-nss/files/nss-edma.qos").read_text()
+    fn_start = qos_text.index("_kbit()")
+    fn_end = qos_text.index("\nleaf_opts()", fn_start)
+    qos_fns = qos_text[fn_start:fn_end]
+    tc_2ms = "qdisc nssfq_codel 10: 2:2 limit 128p flows 128 quantum 305 target 2ms interval 40ms set_default\n"
+    tc_2000us = "qdisc nssfq_codel 10: 2:2 limit 128 flows 128 quantum 305 target 2000us interval 40000us set_default\n"
+    tc_5ms = "qdisc nssfq_codel 10: 2:2 limit 128p flows 128 quantum 305 target 5ms interval 100ms set_default\n"
+    tc_auto_spec = "qdisc nssfq_codel 10: 1: limit 1024 target 13992us interval 109992us quantum 1522 set_default\n"
+    tc_auto_live = "qdisc nssfq_codel 10: 1: limit 1024p target 14ms interval 110ms quantum 1522 set_default\n"
+    sh_sig = (
+        qos_fns
+        + "\nsig() { printf '%s' \"$1\" | tree_sig; }\n"
+        + 'test "$(_time_us 1.5ms)" = "1500"\n'
+        + 'test "$(_time_us 13.9ms)" = "13900"\n'
+        + 'test "$(_time_us 1.25s)" = "1250000"\n'
+        + 'test "$(_time_us 500us)" = "500"\n'
+        + f's_2ms="$(sig "{tc_2ms}")"\n'
+        + f's_2000us="$(sig "{tc_2000us}")"\n'
+        + f's_5ms="$(sig "{tc_5ms}")"\n'
+        + f's_aspec="$(sig "{tc_auto_spec}")"\n'
+        + f's_alive="$(sig "{tc_auto_live}")"\n'
+        + 'test "$s_2ms" = "$s_2000us"\n'
+        + 'test "$s_2ms" != "$s_5ms"\n'
+        + 'test "$s_aspec" = "$s_alive"\n'
+    )
+    subprocess.run(["sh"], input=sh_sig, text=True, check=True)
+
+    # 3. 99-redmi-ax3000-latency-opt + ax3000-latency-defaults.sh + 20-ax3000-wireless:
+    uci_def = ROOT / "target/linux/qualcommax/ipq50xx/base-files/etc/uci-defaults/99-redmi-ax3000-latency-opt"
+    helper = ROOT / "target/linux/qualcommax/ipq50xx/base-files/lib/functions/ax3000-latency-defaults.sh"
+    hotplug = ROOT / "target/linux/qualcommax/ipq50xx/base-files/etc/hotplug.d/ieee80211/20-ax3000-wireless"
+    for p in (uci_def, helper, hotplug):
+        subprocess.run(["sh", "-n", str(p)], check=True)
+
+    mock_uci_bin = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+db_path = Path(os.environ["MOCK_UCI_DB"])
+db = json.loads(db_path.read_text())
+args = sys.argv[1:]
+if args and args[0] == "-q":
+    args = args[1:]
+cmd = args[0]
+
+def get_val(spec):
+    pkg, rest = spec.split(".", 1)
+    if "." in rest:
+        sec, opt = rest.split(".", 1)
+        return db.get(pkg, {}).get(sec, {}).get(opt)
+    return db.get(pkg, {}).get(rest, {}).get(".type")
+
+if cmd == "get":
+    v = get_val(args[1])
+    if v is None:
+        sys.exit(1)
+    if isinstance(v, list):
+        print(" ".join(v))
+    else:
+        print(v)
+elif cmd == "set":
+    spec, val = args[1].split("=", 1)
+    pkg, rest = spec.split(".", 1)
+    if "." in rest:
+        sec, opt = rest.split(".", 1)
+        db.setdefault(pkg, {}).setdefault(sec, {})[opt] = val
+    else:
+        db.setdefault(pkg, {}).setdefault(rest, {})[".type"] = val
+    db_path.write_text(json.dumps(db))
+elif cmd == "del_list":
+    spec, val = args[1].split("=", 1)
+    pkg, rest = spec.split(".", 1)
+    sec, opt = rest.split(".", 1)
+    lst = db.get(pkg, {}).get(sec, {}).get(opt)
+    if isinstance(lst, list):
+        db[pkg][sec][opt] = [x for x in lst if x != val]
+        db_path.write_text(json.dumps(db))
+elif cmd == "show":
+    pkg = args[1]
+    for sec, opts in db.get(pkg, {}).items():
+        print(f"{pkg}.{sec}={opts.get('.type', '')}")
+        for k, v in opts.items():
+            if k == ".type":
+                continue
+            if isinstance(v, list):
+                print(f"{pkg}.{sec}.{k}=" + " ".join(f"'{x}'" for x in v))
+            else:
+                print(f"{pkg}.{sec}.{k}='{v}'")
+elif cmd == "commit":
+    pass
+'''
+    import json
+    base_state = {
+        "system": {"@system[0]": {".type": "system", "hostname": "ImmortalWrt"}},
+        "firewall": {},
+        "ecm": {"main": {".type": "ecm", "enabled": "1"}},
+        "sqm": {
+            "nss_ap": {".type": "queue", "interface": "phy0-ap0", "script": "nss-edma.qos", "upload": "95000", "etarget": "5ms", "fastlane": "0"},
+            "nss_wwan": {".type": "queue", "interface": "phy1-sta0", "script": "nss-edma.qos", "upload": "200000", "etarget": "5ms", "fastlane": "0"},
+        },
+        "wireless": {
+            "radio0": {".type": "wifi-device", "band": "2g", "path": "platform/soc@0/c000000.wifi", "cell_density": "1", "rts": "1024", "hostapd_options": ["he_mu_edca_ac_be_timer=0", "tx_queue_data2_burst=2.0"]},
+            "default_radio0": {".type": "wifi-iface", "device": "radio0", "mode": "ap", "ssid": "Redmi_LAN"},
+            "radio1": {".type": "wifi-device", "band": "5g", "path": "platform/soc@0/b00a040.wifi", "cell_density": "1"},
+            "wifinet3": {".type": "wifi-iface", "device": "radio1", "mode": "sta", "network": "wwan", "ssid": "TP-LINK_3A"},
+        },
+    }
+
+    def run_migration(board, initial_db, hotplug_stages=None):
+        with tempfile.TemporaryDirectory(prefix="ax3000-lat-opt-") as tmp:
+            t = Path(tmp)
+            (t / "tmp/sysinfo").mkdir(parents=True)
+            if board is not None:
+                (t / "tmp/sysinfo/board_name").write_text(board + "\n")
+            (t / "etc").mkdir()
+            (t / "lib/functions").mkdir(parents=True)
+            nft_path = t / "etc/nftables-ax3000-fastlane.nft"
+            helper_dst = t / "lib/functions/ax3000-latency-defaults.sh"
+            helper_txt = helper.read_text().replace("/tmp/sysinfo", str(t / "tmp/sysinfo"))
+            helper_dst.write_text(helper_txt)
+            uci_txt = (
+                uci_def.read_text()
+                .replace("/tmp/sysinfo", str(t / "tmp/sysinfo"))
+                .replace("/etc/nftables-ax3000-fastlane.nft", str(nft_path))
+                .replace("/lib/functions/ax3000-latency-defaults.sh", str(helper_dst))
+            )
+            uci_bin = t / "uci"
+            uci_bin.write_text(mock_uci_bin)
+            uci_bin.chmod(0o755)
+            ubus_log = t / "ubus.log"
+            ubus_bin = t / "ubus"
+            ubus_bin.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{ubus_log}"\n')
+            ubus_bin.chmod(0o755)
+            db_file = t / "uci.json"
+            db_file.write_text(json.dumps(initial_db))
+            env = os.environ | {"PATH": str(t) + ":" + os.environ["PATH"], "MOCK_UCI_DB": str(db_file)}
+            res = subprocess.run(["sh"], input=uci_txt, text=True, env=env, capture_output=True)
+            assert res.returncode == 0 and res.stderr == "", (board, res.stderr)
+            if hotplug_stages:
+                hp_txt = (
+                    hotplug.read_text()
+                    .replace("/tmp/sysinfo", str(t / "tmp/sysinfo"))
+                    .replace("/lib/functions/ax3000-latency-defaults.sh", str(helper_dst))
+                )
+                for stage_wireless in hotplug_stages:
+                    if stage_wireless is not None:
+                        db = json.loads(db_file.read_text())
+                        db["wireless"] = stage_wireless
+                        db_file.write_text(json.dumps(db))
+                    res2 = subprocess.run(["sh"], input="ACTION=add\n" + hp_txt, text=True, env=env, capture_output=True)
+                    assert res2.returncode == 0 and res2.stderr == "", res2.stderr
+            ubus_calls = ubus_log.read_text().splitlines() if ubus_log.exists() else []
+            return json.loads(db_file.read_text()), nft_path.read_text() if nft_path.exists() else None, ubus_calls
+
+    # 3a. Sibling board untouched (never invokes ubus).
+    sib_db, sib_nft, sib_ubus = run_migration("xiaomi,ax6000", base_state, hotplug_stages=[None])
+    assert sib_db == base_state and sib_nft is None and sib_ubus == []
+
+    # 3b. Sysupgrade on redmi,ax3000: updates radio0/default_radio0/sqm.nss_ap/ecm/firewall, preserves radio1/wifinet3/nss_wwan.
+    up_db, up_nft, up_ubus = run_migration("redmi,ax3000", base_state, hotplug_stages=[None])
+    assert up_nft is not None and "table netdev ax3000_fastlane" in up_nft
+    assert "devices = { lan1, lan2, lan3 }" in up_nft
+    assert "ip dscp ef meta priority set 100:0" in up_nft and "ip6 dscp ef meta priority set 100:0" in up_nft
+    assert up_db["firewall"]["ax3000_fastlane"] == {
+        ".type": "include", "type": "nftables", "position": "ruleset-append",
+        "path": up_db["firewall"]["ax3000_fastlane"]["path"], "enabled": "1",
+    }
+    assert up_db["ecm"]["main"]["dscp_classifier"] == "1"
+    assert up_db["sqm"]["nss_ap"]["etarget"] == "2ms" and up_db["sqm"]["nss_ap"]["fastlane"] == "1"
+    assert up_db["sqm"]["nss_ap"]["eqdisc_opts"] == "flows 128 interval 40ms quantum 305"
+    assert up_db["sqm"]["nss_wwan"] == base_state["sqm"]["nss_wwan"]
+    assert up_db["wireless"]["radio0"]["he_twt_responder"] == "0"
+    assert up_db["wireless"]["radio0"]["he_spr_sr_control"] == "0"
+    assert up_db["wireless"]["radio0"]["rts"] == "2347"
+    assert up_db["wireless"]["radio0"]["tx_queue_data2_burst"] == "1.0"
+    assert up_db["wireless"]["radio0"]["cell_density"] == "1"
+    assert up_db["wireless"]["radio0"]["hostapd_options"] == ["he_mu_edca_ac_be_timer=0"]
+    assert up_db["wireless"]["default_radio0"]["uapsd_advertisement_enabled"] == "0"
+    assert up_db["wireless"]["radio1"] == base_state["wireless"]["radio1"]
+    assert up_db["wireless"]["wifinet3"] == base_state["wireless"]["wifinet3"]
+    assert up_db["system"]["@system[0]"]["ax3000_latency_rev"] == "1"
+    assert up_ubus == []
+
+    # 3c. Idempotency: M3 A/B edits (e.g. cell_density=3, burst=0) are never clobbered and ubus is never called once rev=1.
+    up_db["wireless"]["radio0"]["cell_density"] = "3"
+    up_db["wireless"]["radio0"]["tx_queue_data2_burst"] = "0"
+    re_db, _, re_ubus = run_migration("redmi,ax3000", up_db, hotplug_stages=[None, None])
+    assert re_db["wireless"]["radio0"]["cell_density"] == "3"
+    assert re_db["wireless"]["radio0"]["tx_queue_data2_burst"] == "0"
+    assert re_ubus == []
+
+    # 3d. Clean factory boot: radio0 absent at uci-defaults and on early phy1 add (no ubus),
+    #     configured on radio0 add (ubus invoked once), and skipped on subsequent phy1 add.
+    factory_state = dict(base_state, wireless={})
+    only_radio1_wireless = {
+        "radio1": base_state["wireless"]["radio1"],
+        "wifinet3": base_state["wireless"]["wifinet3"],
+    }
+    fac_db, fac_nft, fac_ubus = run_migration(
+        "redmi,ax3000",
+        factory_state,
+        hotplug_stages=[only_radio1_wireless, base_state["wireless"], None],
+    )
+    assert fac_nft is not None and fac_db["system"]["@system[0]"]["ax3000_latency_rev"] == "1"
+    assert fac_db["wireless"]["radio0"]["he_spr_sr_control"] == "0"
+    assert fac_db["wireless"]["radio1"] == base_state["wireless"]["radio1"]
+    assert fac_db["wireless"]["wifinet3"] == base_state["wireless"]["wifinet3"]
+    assert fac_ubus == ["call network.wireless retry"]
+
+    # 3e. Non-2g radio0 guard: never applies or invokes ubus when radio0 is absent or 5g.
+    absent_db, _, absent_ubus = run_migration("redmi,ax3000", dict(base_state, wireless={}), hotplug_stages=[None])
+    assert "ax3000_latency_rev" not in absent_db["system"]["@system[0]"] and absent_ubus == []
+    non2g_db, _, non2g_ubus = run_migration(
+        "redmi,ax3000",
+        dict(base_state, wireless={"radio0": base_state["wireless"]["radio1"]}),
+        hotplug_stages=[None],
+    )
+    assert "ax3000_latency_rev" not in non2g_db["system"]["@system[0]"] and non2g_ubus == []
+
+    # 4. 999-9986 SRNG patch + dwmac_nss_skb_wants_gro ASan/UBSan verification.
+    p9986 = (ROOT / "package/kernel/mac80211/patches/nss-extra/ath11k/999-9986-ath11k-reduce-srng-coalescing-latency.patch").read_text()
+    for macro, val in (
+        ("HAL_SRNG_INT_BATCH_THRESHOLD_TX", "16"),
+        ("HAL_SRNG_INT_BATCH_THRESHOLD_RX", "16"),
+        ("HAL_SRNG_INT_TIMER_THRESHOLD_TX", "128"),
+        ("HAL_SRNG_INT_TIMER_THRESHOLD_RX", "128"),
+        ("HAL_SRNG_INT_TIMER_THRESHOLD_OTHER", "64"),
+    ):
+        assert f"+#define {macro} {val}\n" in p9986, (macro, val)
+    p9986_diff = p9986[p9986.index("--- a/"):]
+    assert "ath11k_dp_alloc" not in p9986_diff and "ath11k_dp_srng_cleanup" not in p9986_diff
+
+    dwmac_src = (ROOT / "package/kernel/qca-dwmac-nss/src/qca_dwmac_nss.c").read_text()
+    idx = dwmac_src.index("static bool dwmac_nss_skb_wants_gro(")
+    depth, end = 0, dwmac_src.index("{", idx)
+    while True:
+        depth += (dwmac_src[end] == "{") - (dwmac_src[end] == "}")
+        end += 1
+        if depth == 0:
+            break
+    wants_gro_fn = dwmac_src[idx:end]
+    with tempfile.TemporaryDirectory(prefix="dwmac-gro-test-") as tmp:
+        csrc = Path(tmp) / "test.c"
+        cexe = Path(tmp) / "test"
+        csrc.write_text(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint16_t __be16;
+#define ETH_P_8021Q 0x8100
+#define ETH_P_8021AD 0x88A8
+#define ETH_P_IP 0x0800
+#define ETH_P_IPV6 0x86DD
+#define ETH_P_ARP 0x0806
+#define IPPROTO_TCP 6
+#define IPPROTO_UDP 17
+#define NEXTHDR_TCP 6
+#define VLAN_HLEN 4
+static inline __be16 htons(uint16_t x) { return (uint16_t)((x >> 8) | (x << 8)); }
+struct vlan_hdr { __be16 h_vlan_TCI; __be16 h_vlan_encapsulated_proto; };
+struct iphdr { uint8_t ihl; uint8_t protocol; };
+struct ipv6hdr { uint8_t nexthdr; };
+struct sk_buff { unsigned len; __be16 protocol; const void *hdr; unsigned hdr_len; };
+static void *skb_header_pointer(const struct sk_buff *skb, int offset, int len, void *buf) {
+    if (!skb->hdr || offset < 0 || (unsigned)(offset + len) > skb->hdr_len) return NULL;
+    memcpy(buf, (const char *)skb->hdr + offset, (size_t)len);
+    return buf;
+}
+''' + wants_gro_fn + r'''
+struct vlan_ip4 { struct vlan_hdr vh; struct iphdr ip; };
+struct vlan_ip6 { struct vlan_hdr vh; struct ipv6hdr ip6; };
+int main(void) {
+    struct iphdr tcp4 = {.ihl=5, .protocol=IPPROTO_TCP};
+    struct iphdr udp4 = {.ihl=5, .protocol=IPPROTO_UDP};
+    struct vlan_ip4 vtcp4 = {{0, htons(ETH_P_IP)}, {.ihl=5, .protocol=IPPROTO_TCP}};
+    struct vlan_ip4 vudp4 = {{0, htons(ETH_P_IP)}, {.ihl=5, .protocol=IPPROTO_UDP}};
+    struct vlan_ip6 vtcp6 = {{0, htons(ETH_P_IPV6)}, {.nexthdr=NEXTHDR_TCP}};
+    assert(dwmac_nss_skb_wants_gro(&(struct sk_buff){.len=200, .protocol=htons(ETH_P_IP), .hdr=&tcp4, .hdr_len=sizeof(tcp4)}));
+    assert(!dwmac_nss_skb_wants_gro(&(struct sk_buff){.len=128, .protocol=htons(ETH_P_IP), .hdr=&tcp4, .hdr_len=sizeof(tcp4)}));
+    assert(!dwmac_nss_skb_wants_gro(&(struct sk_buff){.len=200, .protocol=htons(ETH_P_IP), .hdr=&udp4, .hdr_len=sizeof(udp4)}));
+    assert(dwmac_nss_skb_wants_gro(&(struct sk_buff){.len=200, .protocol=htons(ETH_P_8021Q), .hdr=&vtcp4, .hdr_len=sizeof(vtcp4)}));
+    assert(!dwmac_nss_skb_wants_gro(&(struct sk_buff){.len=200, .protocol=htons(ETH_P_8021Q), .hdr=&vudp4, .hdr_len=sizeof(vudp4)}));
+    assert(dwmac_nss_skb_wants_gro(&(struct sk_buff){.len=200, .protocol=htons(ETH_P_8021AD), .hdr=&vtcp6, .hdr_len=sizeof(vtcp6)}));
+    assert(!dwmac_nss_skb_wants_gro(&(struct sk_buff){.len=200, .protocol=htons(ETH_P_ARP), .hdr=NULL, .hdr_len=0}));
+    return 0;
+}
+''')
+        subprocess.run(["cc", "-std=gnu11", "-Wall", "-Werror", "-fsanitize=address,undefined", str(csrc), "-o", str(cexe)], check=True)
+        subprocess.run([str(cexe)], check=True)
+    print("PASS ax3000 latency-opt & fastlane: hostapd.uc/mac80211.sh he_spr_sr_control=0, nss-edma.qos tree_sig, uci-defaults/hotplug migration, 999-9986 SRNG, dwmac GRO filter")
+
+
 if __name__ == "__main__":
     test_ecm_256m_profile_makefile()
     test_profile_and_kconfig_merge()
@@ -1898,3 +2277,4 @@ if __name__ == "__main__":
     test_ath11k_mac80211_hostapd_fixes()
     test_ci_workflow_gates()
     test_sysupgrade_deadlock_and_dsa_tagging_fixes()
+    test_ax3000_latency_opt_and_fastlane()

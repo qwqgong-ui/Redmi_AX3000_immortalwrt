@@ -1,0 +1,50 @@
+#!/bin/sh
+
+[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || exit 0
+
+cat <<'EOF' > /etc/nftables-ax3000-fastlane.nft
+table netdev ax3000_fastlane
+flush table netdev ax3000_fastlane
+
+table netdev ax3000_fastlane {
+	chain ingress_lan {
+		type filter hook ingress devices = { lan1, lan2, lan3 } priority -150; policy accept;
+		ip dscp ef meta priority set 100:0
+		ip6 dscp ef meta priority set 100:0
+	}
+}
+EOF
+
+uci -q set firewall.ax3000_fastlane='include'
+uci -q set firewall.ax3000_fastlane.type='nftables'
+uci -q set firewall.ax3000_fastlane.position='ruleset-append'
+uci -q set firewall.ax3000_fastlane.path='/etc/nftables-ax3000-fastlane.nft'
+uci -q set firewall.ax3000_fastlane.enabled='1'
+uci -q commit firewall
+
+if [ "$(uci -q get system.@system[0].ax3000_latency_rev)" != "1" ]; then
+	[ "$(uci -q get ecm.main)" = "ecm" ] || uci -q set ecm.main='ecm'
+	uci -q set ecm.main.dscp_classifier='1'
+	uci -q commit ecm
+
+	sqm_changed=0
+	for sec in $(uci -q show sqm 2>/dev/null | sed -n "s/^sqm\.\([^.=]*\)\.interface=['\"]\?phy0-ap0['\"]\?$/\1/p"); do
+		[ "$(uci -q get "sqm.${sec}")" = "queue" ] || continue
+		uci -q set "sqm.${sec}.script=nss-edma.qos"
+		uci -q set "sqm.${sec}.upload=95000"
+		uci -q set "sqm.${sec}.download=0"
+		uci -q set "sqm.${sec}.elimit=128"
+		uci -q set "sqm.${sec}.etarget=2ms"
+		uci -q set "sqm.${sec}.fastlane=1"
+		uci -q set "sqm.${sec}.eqdisc_opts=flows 128 interval 40ms quantum 305"
+		sqm_changed=1
+	done
+	[ "$sqm_changed" = 1 ] && uci -q commit sqm
+
+	if [ -f /lib/functions/ax3000-latency-defaults.sh ]; then
+		. /lib/functions/ax3000-latency-defaults.sh
+		ax3000_apply_wireless_latency_defaults || :
+	fi
+fi
+
+exit 0
