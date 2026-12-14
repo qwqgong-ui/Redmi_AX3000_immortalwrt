@@ -51,7 +51,11 @@ def test_profile_and_kconfig_merge():
     assert "CONFIG_KERNEL_ZRAM_BACKEND_LZO=y" in profile
     assert "CONFIG_KERNEL_ZRAM_BACKEND_ZSTD=y" in profile
     assert "CONFIG_KERNEL_ZRAM_DEF_COMP_ZSTD=y" in profile
-    assert "# CONFIG_KERNEL_CGROUPS is not set" in profile
+    assert "CONFIG_KERNEL_CGROUPS=y" in profile
+    assert "CONFIG_KERNEL_CGROUP_BPF=y" in profile
+    assert "# CONFIG_KERNEL_MEMCG is not set" in profile
+    assert "# CONFIG_KERNEL_CGROUP_SCHED is not set" in profile
+    assert "# CONFIG_KERNEL_BLK_CGROUP is not set" in profile
     assert "# CONFIG_KERNEL_KEYS is not set" in profile
     assert "# CONFIG_KERNEL_MPTCP is not set" in profile
     assert "# CONFIG_KERNEL_NF_CONNTRACK_TIMEOUT is not set" in profile
@@ -141,7 +145,15 @@ def test_profile_and_kconfig_merge():
         resolved = set(cfg.read_text().splitlines())
 
         must_have_openwrt = {
-            "# CONFIG_KERNEL_CGROUPS is not set",
+            "CONFIG_KERNEL_CGROUPS=y",
+            "CONFIG_KERNEL_CGROUP_BPF=y",
+            "# CONFIG_KERNEL_CGROUP_PIDS is not set",
+            "# CONFIG_KERNEL_CGROUP_RDMA is not set",
+            "# CONFIG_KERNEL_CPUSETS is not set",
+            "# CONFIG_KERNEL_CGROUP_CPUACCT is not set",
+            "# CONFIG_KERNEL_MEMCG is not set",
+            "# CONFIG_KERNEL_CGROUP_SCHED is not set",
+            "# CONFIG_KERNEL_BLK_CGROUP is not set",
             "# CONFIG_KERNEL_ELF_CORE is not set",
             "# CONFIG_KERNEL_FANOTIFY is not set",
             "# CONFIG_KERNEL_FHANDLE is not set",
@@ -176,8 +188,9 @@ def test_profile_and_kconfig_merge():
         missing_ow = must_have_openwrt - resolved
         assert not missing_ow, f"Resolved OpenWrt Kconfig missing expected lines: {sorted(missing_ow)}"
         assert "CONFIG_KERNEL_PREEMPT_RT=y" not in resolved, "PREEMPT_RT must not be enabled"
-        assert not any("CONFIG_KERNEL_MEMCG=" in line for line in resolved), "MEMCG must not be enabled"
-        assert not any("CONFIG_KERNEL_CGROUP_" in line and "=y" in line for line in resolved), "CGROUP controllers must not be enabled"
+        assert "CONFIG_KERNEL_MEMCG=y" not in resolved, "MEMCG must not be enabled"
+        enabled_cg = [line for line in resolved if line.startswith("CONFIG_KERNEL_CGROUP_") and line.endswith("=y")]
+        assert enabled_cg == ["CONFIG_KERNEL_CGROUP_BPF=y"], f"Only CGROUP_BPF should be enabled, got: {enabled_cg}"
 
         # 2. Simulate include/kernel-defaults.mk target merge + CONFIG_KERNEL_* override append.
         target_cfg = subprocess.run(
@@ -248,7 +261,11 @@ def test_profile_and_kconfig_merge():
         "# CONFIG_PTP_1588_CLOCK is not set",
         "# CONFIG_SQUASHFS_COMPILE_DECOMP_MULTI_PERCPU is not set",
         "CONFIG_SQUASHFS_COMPILE_DECOMP_SINGLE=y",
-        "# CONFIG_CGROUPS is not set",
+        "CONFIG_CGROUPS=y",
+        "CONFIG_CGROUP_BPF=y",
+        "# CONFIG_MEMCG is not set",
+        "# CONFIG_CGROUP_SCHED is not set",
+        "# CONFIG_BLK_CGROUP is not set",
         "# CONFIG_KEYS is not set",
         "# CONFIG_MPTCP is not set",
         "# CONFIG_NF_CONNTRACK_TIMEOUT is not set",
@@ -377,7 +394,7 @@ def test_profile_and_kconfig_merge():
     assert 'label = "wan";' in wan_port, wan_port
     assert "nvmem-cells = <&hw_mac_addr 0>;" in wan_port, wan_port
     assert 'nvmem-cell-names = "mac-address";' in wan_port, wan_port
-    print("PASS profile/kconfig/DTS: real conf --olddefconfig + kernel-defaults merge (no ARM64_SW_TTBR0_PAN/KALLSYMS/DEVMEM/DEV_COREDUMP/CGROUPS/OpenSSL, mbedTLS unified, ipq50xx sibling-safe, wan nvmem-cells, no swiotlb=64, eee-broken-1000t)")
+    print("PASS profile/kconfig/DTS: real conf --olddefconfig + kernel-defaults merge (lightweight CGROUPS+CGROUP_BPF without MEMCG/SCHED/BLK, no ARM64_SW_TTBR0_PAN/KALLSYMS/DEVMEM/DEV_COREDUMP/OpenSSL, mbedTLS unified, ipq50xx sibling-safe, wan nvmem-cells, no swiotlb=64, eee-broken-1000t)")
 
 
 def test_ax3000_irq_affinity():
