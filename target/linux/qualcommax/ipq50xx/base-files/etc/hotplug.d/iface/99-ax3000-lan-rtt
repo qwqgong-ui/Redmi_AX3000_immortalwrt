@@ -1,0 +1,5 @@
+#!/bin/sh
+
+[ "$ACTION" = "ifup" ] || exit 0
+[ "$INTERFACE" = "lan" ] || [ "$DEVICE" = "br-lan" ] || exit 0
+[ -x /etc/init.d/ax3000-lan-rtt ] && /etc/init.d/ax3000-lan-rtt start

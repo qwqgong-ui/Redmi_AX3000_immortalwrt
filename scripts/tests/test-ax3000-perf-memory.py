@@ -606,7 +606,7 @@ def test_zram_uci_defaults():
 def test_nss_wifi_rps_and_ecm_ipv6_defaults():
     nss_cfg = (ROOT / "package/network/services/nss-wifi/files/nss-wifi.config").read_text()
     assert "option rps_hash_bitmap '3'" in nss_cfg
-    assert "option rps_pri_map '3 1'" in nss_cfg
+    assert "option rps_pri_map '1 1 2 1 3 1'" in nss_cfg
     assert "option n2h_gro_flush_timeout '0'" in nss_cfg
     assert "option n2h_napi_defer_hard_irqs '0'" in nss_cfg
     assert "option n2h_mitigation_core0 '0'" in nss_cfg
@@ -906,6 +906,9 @@ def test_sysctl_conf_syntax():
     assert values["net.ipv4.tcp_rmem"] == "4096 131072 1048576"
     assert values["net.ipv4.tcp_notsent_lowat"] == "65536"
     assert values["net.ipv4.tcp_fastopen"] == "3"
+    assert values["net.ipv4.tcp_autocorking"] == "0"
+    assert values["net.ipv4.tcp_comp_sack_delay_ns"] == "0"
+    assert values["kernel.timer_migration"] == "0"
     assert values["net.core.netdev_budget"] == "300"
     assert values["net.core.netdev_budget_usecs"] == "2000"
     assert values["net.core.dev_weight"] == "64"
@@ -2259,6 +2262,76 @@ int main(void) {
     print("PASS ax3000 latency-opt & fastlane: hostapd.uc/mac80211.sh he_spr_sr_control=0, nss-edma.qos tree_sig, uci-defaults/hotplug migration, 999-9986 SRNG, dwmac GRO filter")
 
 
+def test_ax3000_lan_rtt_optimizations():
+    lan_init = ROOT / "target/linux/qualcommax/ipq50xx/base-files/etc/init.d/ax3000-lan-rtt"
+    lan_hp = ROOT / "target/linux/qualcommax/ipq50xx/base-files/etc/hotplug.d/iface/99-ax3000-lan-rtt"
+    lan_uci = ROOT / "target/linux/qualcommax/ipq50xx/base-files/etc/uci-defaults/99-redmi-ax3000-lan-rtt"
+    net_tune = ROOT / "target/linux/qualcommax/ipq50xx/base-files/etc/uci-defaults/99-redmi-ax3000-net-tune"
+    fw4_p002 = ROOT / "package/network/config/firewall4/patches/002-firewall4-omit-empty-chains-and-exempt-lan-synflood.patch"
+
+    for p in (lan_init, lan_hp, lan_uci, net_tune):
+        assert p.exists(), p
+        subprocess.run(["sh", "-n", str(p)], check=True)
+    assert "/etc/init.d/ax3000-lan-rtt enable" in net_tune.read_text()
+
+    # Verify firewall4 patch 002 covers empty base chains and LAN syn_flood exemption.
+    p002_txt = fw4_p002.read_text()
+    for token in (
+        "has_helper", "has_dstnat", "has_raw_pre", "has_raw_out",
+        "has_mangle_pre", "has_mangle_in", "has_mangle_out",
+        "synflood_exempt_devs", "iifname != {{ fw4.set(synflood_exempt_devs) }}",
+    ):
+        assert token in p002_txt, token
+
+    # Verify ax3000-lan-rtt applies pfifo_fast + br-lan cubic route on redmi,ax3000,
+    # respects explicit SQM qdisc on eth1, and skips sibling boards.
+    init_txt = lan_init.read_text()
+    for board, cur_qdisc, expect_tc, expect_ip in (
+        ("redmi,ax3000", "qdisc fq_codel 0: root refcnt 2", True, True),
+        ("redmi,ax3000", "qdisc nssfq_codel 10: root refcnt 9", False, True),
+        ("xiaomi,ax6000", "qdisc fq_codel 0: root refcnt 2", False, False),
+    ):
+        with tempfile.TemporaryDirectory(prefix="ax3000-lan-rtt-") as tmp:
+            t = Path(tmp)
+            (t / "tmp/sysinfo").mkdir(parents=True)
+            (t / "tmp/sysinfo/board_name").write_text(board + "\n")
+            (t / "sys/class/net/eth1").mkdir(parents=True)
+            (t / "sys/class/net/br-lan").mkdir(parents=True)
+            log = t / "cmds.log"
+            (t / "tc").write_text(
+                f'#!/bin/sh\nif [ "$1" = "qdisc" ] && [ "$2" = "show" ]; then echo "{cur_qdisc}"; exit 0; fi\n'
+                f'printf "tc %s\\n" "$*" >> "{log}"\n'
+            )
+            (t / "tc").chmod(0o755)
+            (t / "ip").write_text(
+                f'#!/bin/sh\nif [ "$2" = "route" ] && [ "$3" = "show" ]; then echo "192.168.1.0/24 proto kernel scope link src 192.168.1.1"; exit 0; fi\n'
+                f'printf "ip %s\\n" "$*" >> "{log}"\n'
+            )
+            (t / "ip").chmod(0o755)
+            script = (
+                init_txt
+                .replace("/tmp/sysinfo", str(t / "tmp/sysinfo"))
+                .replace("/sys/class/net", str(t / "sys/class/net"))
+            )
+            # Strip rc.common shebang and invoke start
+            body = "\n".join(script.splitlines()[1:]) + "\nstart\n"
+            env = os.environ | {"PATH": str(t) + ":" + os.environ["PATH"]}
+            res = subprocess.run(["sh"], input=body, text=True, env=env, capture_output=True)
+            assert res.returncode == 0 and res.stderr == "", (board, res.stderr)
+            cmds = log.read_text().splitlines() if log.exists() else []
+            has_tc = any("tc qdisc replace dev eth1 root pfifo_fast" in c for c in cmds)
+            has_ip = any("congctl cubic initcwnd 16 initrwnd 16" in c and "quickack" not in c for c in cmds)
+            assert has_tc == expect_tc, (board, cur_qdisc, cmds)
+            assert has_ip == expect_ip, (board, cur_qdisc, cmds)
+
+    # Verify 99-redmi-ax3000-lan-rtt uci-defaults migration, idempotency, and sibling guard.
+    uci_txt = lan_uci.read_text()
+    assert 'oifname "br-lan" meta priority none' in uci_txt
+    assert "meta priority set 0:6" in uci_txt
+    assert "ax3000_lan_rtt_rev" in uci_txt
+    print("PASS ax3000 LAN RTT optimizations: fw4 patch 002, pfifo_fast + cubic br-lan init/hotplug, nft fast-queue & uci-defaults")
+
+
 if __name__ == "__main__":
     test_ecm_256m_profile_makefile()
     test_profile_and_kconfig_merge()
@@ -2278,3 +2351,4 @@ if __name__ == "__main__":
     test_ci_workflow_gates()
     test_sysupgrade_deadlock_and_dsa_tagging_fixes()
     test_ax3000_latency_opt_and_fastlane()
+    test_ax3000_lan_rtt_optimizations()

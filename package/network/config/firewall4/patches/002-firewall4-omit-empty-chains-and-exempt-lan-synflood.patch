@@ -1,0 +1,152 @@
+From: Redmi AX3000 LAN RTT Optimization
+Subject: [PATCH] firewall4: omit empty base chains and exempt accept-policy LAN from syn_flood
+
+1. Skip emitting empty netfilter base chains (prerouting, dstnat,
+   raw_prerouting, raw_output, mangle_prerouting, mangle_input,
+   mangle_output) when no rules, redirects, helpers, notrack flags,
+   fullcone NAT, or chain includes reference them. This eliminates 7
+   redundant per-packet netfilter hook traversals while automatically
+   re-emitting any chain as soon as a UCI rule or include uses it.
+2. Exempt trusted LAN zone devices (zone.name == "lan" and
+   zone.input == "accept") from the global 25/sec syn_flood rate limiter
+   while preserving full WAN SYN flood protection and all input_lan rules.
+---
+--- a/root/usr/share/firewall4/templates/ruleset.uc
++++ b/root/usr/share/firewall4/templates/ruleset.uc
+@@ -3,6 +3,24 @@
+ 	let available_helpers = filter(fw4.helpers(), h => h.available);
+ 	let defined_ipsets = fw4.ipsets();
+ 	let zones_with_limits = filter(fw4.zones(), z => z.log_limit);
++	let has_chain_inc = (name) => length(filter(fw4.state.includes, inc =>
++		inc.type == 'nftables' && (inc.position == 'chain-prepend' || inc.position == 'chain-append') && inc.chain == name)) > 0;
++	let has_helper = length(filter(fw4.zones(), z => z.dflags.helper)) > 0;
++	let has_notrack = length(filter(fw4.zones(), z => z.dflags.notrack)) > 0;
++	let has_dstnat = length(fw4.redirects("dstnat")) > 0 ||
++		length(filter(fw4.zones(), z => z.dflags.dnat || z.dflags.npt ||
++			(z.masq && fw4.default_option("fullcone")) || (z.masq6 && fw4.default_option("fullcone6")))) > 0 ||
++		has_chain_inc("dstnat");
++	let has_raw_pre = has_notrack || has_chain_inc("raw_prerouting");
++	let has_raw_out = has_notrack || has_chain_inc("raw_output");
++	let has_mangle_pre = length(fw4.rules("mangle_prerouting")) > 0 || has_chain_inc("mangle_prerouting");
++	let has_mangle_in = length(fw4.rules("mangle_input")) > 0 || has_chain_inc("mangle_input");
++	let has_mangle_out = length(fw4.rules("mangle_output")) > 0 || has_chain_inc("mangle_output");
++	let synflood_exempt_devs = [];
++	for (let zone in fw4.zones()) {
++		if (zone.name == "lan" && zone.input == "accept" && length(zone.match_devices) > 0)
++			push(synflood_exempt_devs, ...zone.match_devices);
++	}
+ -%}
+ 
+ table inet fw4
+@@ -120,7 +138,11 @@
+ {% fw4.includes('chain-prepend', 'input') %}
+ 		ct state vmap { established : accept, related : accept{% if (fw4.default_option("drop_invalid")): %}, invalid : drop{% endif %} } comment "!fw4: Handle inbound flows"
+ {% if (fw4.default_option("synflood_protect") && fw4.default_option("synflood_rate")): %}
++{%  if (length(synflood_exempt_devs) > 0): %}
++		iifname != {{ fw4.set(synflood_exempt_devs) }} tcp flags & (fin | syn | rst | ack) == syn jump syn_flood comment "!fw4: Rate limit TCP syn packets"
++{%  else %}
+ 		tcp flags & (fin | syn | rst | ack) == syn jump syn_flood comment "!fw4: Rate limit TCP syn packets"
++{%  endif %}
+ {% endif %}
+ {% for (let rule in fw4.rules("input")): %}
+ 		{%+ include("rule.uc", { fw4, zone: null, rule }) %}
+@@ -182,6 +204,7 @@
+ {% endif %}
+ 	}
+ 
++{% if (has_helper): %}
+ 	chain prerouting {
+ 		type filter hook prerouting priority filter; policy accept;
+ {% for (let zone in fw4.zones()): %}
+@@ -196,6 +219,7 @@
+ {%  endif %}
+ {% endfor %}
+ 	}
++{% endif %}
+ 
+ 	chain handle_reject {
+ 		meta l4proto tcp reject with {{
+@@ -294,6 +318,7 @@
+ 	# NAT rules
+ 	#
+ 
++{% if (has_dstnat): %}
+ 	chain dstnat {
+ 		type nat hook prerouting priority dstnat; policy accept;
+ {% fw4.includes('chain-prepend', 'dstnat') %}
+@@ -309,6 +334,7 @@
+ {% endfor %}
+ {% fw4.includes('chain-append', 'dstnat') %}
+ 	}
++{% endif %}
+ 
+ 	chain srcnat {
+ 		type nat hook postrouting priority srcnat; policy accept;
+@@ -379,6 +405,7 @@
+ 	# Raw rules (notrack)
+ 	#
+ 
++{% if (has_raw_pre): %}
+ 	chain raw_prerouting {
+ 		type filter hook prerouting priority raw; policy accept;
+ {% for (let zone in fw4.zones()): %}
+@@ -394,7 +421,9 @@
+ {% endfor %}
+ {% fw4.includes('chain-append', 'raw_prerouting') %}
+ 	}
++{% endif %}
+ 
++{% if (has_raw_out): %}
+ 	chain raw_output {
+ 		type filter hook output priority raw; policy accept;
+ {% fw4.includes('chain-prepend', 'raw_output') %}
+@@ -411,6 +440,7 @@
+ {% endfor %}
+ {% fw4.includes('chain-append', 'raw_output') %}
+ 	}
++{% endif %}
+ 
+ {% for (let zone in fw4.zones()): %}
+ {%   if (zone.dflags.notrack): %}
+@@ -427,6 +457,7 @@
+ 	# Mangle rules
+ 	#
+ 
++{% if (has_mangle_pre): %}
+ 	chain mangle_prerouting {
+ 		type filter hook prerouting priority mangle; policy accept;
+ {% fw4.includes('chain-prepend', 'mangle_prerouting') %}
+@@ -435,6 +466,7 @@
+ {% endfor %}
+ {% fw4.includes('chain-append', 'mangle_prerouting') %}
+ 	}
++{% endif %}
+ 
+ 	chain mangle_postrouting {
+ 		type filter hook postrouting priority mangle; policy accept;
+@@ -452,6 +484,7 @@
+ {% fw4.includes('chain-append', 'mangle_postrouting') %}
+ 	}
+ 
++{% if (has_mangle_in): %}
+ 	chain mangle_input {
+ 		type filter hook input priority mangle; policy accept;
+ {% fw4.includes('chain-prepend', 'mangle_input') %}
+@@ -460,7 +493,9 @@
+ {% endfor %}
+ {% fw4.includes('chain-append', 'mangle_input') %}
+ 	}
++{% endif %}
+ 
++{% if (has_mangle_out): %}
+ 	chain mangle_output {
+ 		type route hook output priority mangle; policy accept;
+ {% fw4.includes('chain-prepend', 'mangle_output') %}
+@@ -469,6 +504,7 @@
+ {% endfor %}
+ {% fw4.includes('chain-append', 'mangle_output') %}
+ 	}
++{% endif %}
+ 
+ 	chain mangle_forward {
+ 		type filter hook forward priority mangle; policy accept;

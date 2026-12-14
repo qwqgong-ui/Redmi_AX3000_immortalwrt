@@ -1,0 +1,41 @@
+#!/bin/sh /etc/rc.common
+
+START=96
+
+apply_lan_qdisc() {
+	local iface="eth1"
+	[ -d "/sys/class/net/$iface" ] || return 0
+	# Respect any explicit SQM/shaper qdisc configured on eth1.
+	if tc qdisc show dev "$iface" 2>/dev/null | grep -qE '^qdisc (nss|cake|htb|tbf|hfsc)'; then
+		return 0
+	fi
+	if ! tc qdisc show dev "$iface" 2>/dev/null | grep -q '^qdisc pfifo_fast '; then
+		tc qdisc replace dev "$iface" root pfifo_fast 2>/dev/null || :
+	fi
+}
+
+apply_lan_route() {
+	local dev="br-lan" prefix rest src
+	[ -d "/sys/class/net/$dev" ] || return 0
+	ip -4 route show dev "$dev" proto kernel scope link 2>/dev/null | while read -r prefix rest; do
+		[ -n "$prefix" ] || continue
+		src="$(printf '%s\n' "$rest" | sed -n 's/.*src \([^ ]*\).*/\1/p')"
+		if [ -n "$src" ]; then
+			ip -4 route replace "$prefix" dev "$dev" proto kernel scope link src "$src" \
+				congctl cubic initcwnd 16 initrwnd 16 2>/dev/null || :
+		else
+			ip -4 route replace "$prefix" dev "$dev" proto kernel scope link \
+				congctl cubic initcwnd 16 initrwnd 16 2>/dev/null || :
+		fi
+	done
+}
+
+start() {
+	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || return 0
+	apply_lan_qdisc
+	apply_lan_route
+}
+
+reload() {
+	start
+}

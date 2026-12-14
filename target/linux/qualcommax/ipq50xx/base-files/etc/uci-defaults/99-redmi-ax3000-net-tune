@@ -8,5 +8,6 @@ uci -q commit firewall
 
 [ -x /etc/init.d/ax3000-irq-affinity ] && /etc/init.d/ax3000-irq-affinity enable
 [ -x /etc/init.d/ax3000-cpu-boost ] && /etc/init.d/ax3000-cpu-boost enable
+[ -x /etc/init.d/ax3000-lan-rtt ] && /etc/init.d/ax3000-lan-rtt enable
 
 exit 0

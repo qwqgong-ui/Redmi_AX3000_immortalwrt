@@ -1,0 +1,42 @@
+#!/bin/sh
+
+[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || exit 0
+
+cat <<'EOF' > /etc/nftables-ax3000-lan-fast.nft
+oifname "br-lan" meta priority none meta l4proto { icmp, icmpv6 } meta priority set 0:6 comment "!ax3000: LAN ICMP fast-queue"
+oifname "br-lan" meta priority none udp sport 53 meta priority set 0:6 comment "!ax3000: LAN DNS fast-queue"
+oifname "br-lan" meta priority none tcp sport { 22, 53 } meta priority set 0:6 comment "!ax3000: LAN SSH/DNS fast-queue"
+oifname "br-lan" meta priority none tcp flags & (syn | rst) != 0 meta priority set 0:6 comment "!ax3000: LAN TCP handshake fast-queue"
+oifname "br-lan" meta priority none ip dscp { cs2, af21, af31, af41, cs4, cs5, ef, cs6 } meta priority set 0:6 comment "!ax3000: LAN QoS fast-queue"
+oifname "br-lan" meta priority none ip6 dscp { cs2, af21, af31, af41, cs4, cs5, ef, cs6 } meta priority set 0:6 comment "!ax3000: LAN QoS6 fast-queue"
+EOF
+
+uci -q set firewall.ax3000_lan_fast='include'
+uci -q set firewall.ax3000_lan_fast.type='nftables'
+uci -q set firewall.ax3000_lan_fast.position='chain-prepend'
+uci -q set firewall.ax3000_lan_fast.chain='output'
+uci -q set firewall.ax3000_lan_fast.path='/etc/nftables-ax3000-lan-fast.nft'
+uci -q set firewall.ax3000_lan_fast.enabled='1'
+uci -q commit firewall
+
+if [ "$(uci -q get system.@system[0].ax3000_lan_rtt_rev)" != "1" ]; then
+	if [ "$(uci -q get nss-wifi.main)" = "nss" ]; then
+		cur_pri="$(uci -q get nss-wifi.main.rps_pri_map)"
+		if [ -z "$cur_pri" ] || [ "$cur_pri" = "3 1" ]; then
+			uci -q set nss-wifi.main.rps_pri_map='1 1 2 1 3 1'
+			uci -q commit nss-wifi
+		fi
+	fi
+
+	if [ "$(uci -q get sqm.nss_lan)" = "queue" ] &&
+	   [ "$(uci -q get sqm.nss_lan.interface)" = "eth1" ] &&
+	   [ "$(uci -q get sqm.nss_lan.script)" = "nss-fq.qos" ]; then
+		uci -q set sqm.nss_lan.enabled='0'
+		uci -q commit sqm
+	fi
+
+	uci -q set system.@system[0].ax3000_lan_rtt_rev='1'
+	uci -q commit system
+fi
+
+exit 0
