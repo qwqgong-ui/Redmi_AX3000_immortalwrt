@@ -2,7 +2,7 @@
 
 [ "${ACTION}" = "add" ] || exit 0
 [ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || exit 0
-[ "$(uci -q get system.@system[0].ax3000_latency_rev)" = "1" ] && exit 0
+[ "$(uci -q get system.@system[0].ax3000_latency_rev)" = "2" ] && exit 0
 [ -f /lib/functions/ax3000-latency-defaults.sh ] || exit 0
 
 . /lib/functions/ax3000-latency-defaults.sh

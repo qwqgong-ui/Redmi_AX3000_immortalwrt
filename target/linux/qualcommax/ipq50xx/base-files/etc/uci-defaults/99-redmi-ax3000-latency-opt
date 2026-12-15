@@ -22,7 +22,8 @@ uci -q set firewall.ax3000_fastlane.path='/etc/nftables-ax3000-fastlane.nft'
 uci -q set firewall.ax3000_fastlane.enabled='1'
 uci -q commit firewall
 
-if [ "$(uci -q get system.@system[0].ax3000_latency_rev)" != "1" ]; then
+latency_rev="$(uci -q get system.@system[0].ax3000_latency_rev)"
+if [ -z "$latency_rev" ]; then
 	[ "$(uci -q get ecm.main)" = "ecm" ] || uci -q set ecm.main='ecm'
 	uci -q set ecm.main.dscp_classifier='1'
 	uci -q commit ecm
@@ -40,11 +41,11 @@ if [ "$(uci -q get system.@system[0].ax3000_latency_rev)" != "1" ]; then
 		sqm_changed=1
 	done
 	[ "$sqm_changed" = 1 ] && uci -q commit sqm
+fi
 
-	if [ -f /lib/functions/ax3000-latency-defaults.sh ]; then
-		. /lib/functions/ax3000-latency-defaults.sh
-		ax3000_apply_wireless_latency_defaults || :
-	fi
+if [ "$latency_rev" != "2" ] && [ -f /lib/functions/ax3000-latency-defaults.sh ]; then
+	. /lib/functions/ax3000-latency-defaults.sh
+	ax3000_apply_wireless_latency_defaults || :
 fi
 
 exit 0

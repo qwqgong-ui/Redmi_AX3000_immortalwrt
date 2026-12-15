@@ -1,12 +1,13 @@
 #!/bin/sh
 
 ax3000_apply_wireless_latency_defaults() {
-	local band path ifaces iface_sec
+	local rev band path ifaces iface_sec
 
 	AX3000_WIRELESS_APPLIED=0
 
 	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || return 0
-	[ "$(uci -q get system.@system[0].ax3000_latency_rev)" = "1" ] && return 0
+	rev="$(uci -q get system.@system[0].ax3000_latency_rev)"
+	[ "$rev" = "2" ] && return 0
 	[ "$(uci -q get wireless.radio0)" = "wifi-device" ] || return 0
 
 	band="$(uci -q get wireless.radio0.band)"
@@ -17,8 +18,21 @@ ax3000_apply_wireless_latency_defaults() {
 		*) return 0 ;;
 	esac
 
+	if [ "$rev" = "1" ]; then
+		if [ "$(uci -q get wireless.radio0.he_spr_sr_control)" = "0" ] && \
+		   [ -z "$(uci -q get wireless.radio0.he_spr_non_srg_obss_pd_max_offset)" ]; then
+			uci -q set wireless.radio0.he_spr_non_srg_obss_pd_max_offset='20'
+			uci -q commit wireless
+			AX3000_WIRELESS_APPLIED=1
+		fi
+		uci -q set system.@system[0].ax3000_latency_rev='2'
+		uci -q commit system
+		return 0
+	fi
+
 	uci -q set wireless.radio0.he_twt_responder='0'
 	uci -q set wireless.radio0.he_spr_sr_control='0'
+	uci -q set wireless.radio0.he_spr_non_srg_obss_pd_max_offset='20'
 	uci -q set wireless.radio0.rts='2347'
 	uci -q set wireless.radio0.tx_queue_data2_burst='1.0'
 	uci -q set wireless.radio0.cell_density='1'
@@ -32,7 +46,7 @@ ax3000_apply_wireless_latency_defaults() {
 	done
 
 	uci -q commit wireless
-	uci -q set system.@system[0].ax3000_latency_rev='1'
+	uci -q set system.@system[0].ax3000_latency_rev='2'
 	uci -q commit system
 	AX3000_WIRELESS_APPLIED=1
 	return 0
