@@ -112,6 +112,23 @@ function setup_phy(phy, config, data) {
 		system(`iw phy ${phy} set frag ${config.frag}`);
 	if (config.rts)
 		system(`iw phy ${phy} set rts ${config.rts}`);
+
+	let sta_vht_bw_path = `/sys/class/ieee80211/${phy}/sta_vht_max_bw`;
+	if (fs.stat(sta_vht_bw_path)) {
+		let vht_max_bw = 0;
+		switch (config.htmode) {
+		case 'VHT20':
+			vht_max_bw = 20;
+			break;
+		case 'VHT40':
+			vht_max_bw = 40;
+			break;
+		case 'VHT80':
+			vht_max_bw = 80;
+			break;
+		}
+		fs.writefile(sta_vht_bw_path, `${vht_max_bw}\n`);
+	}
 }
 
 function iw_htmode(config) {

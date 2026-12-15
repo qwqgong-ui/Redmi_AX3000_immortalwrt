@@ -1,0 +1,334 @@
+From: Local Patch <local@openwrt>
+Subject: [PATCH] wifi: mac80211: support 5 GHz STA VHT 20/40 MHz via OPMODE_NOTIF
+
+Allow constraining a 5 GHz managed (STA) interface to VHT40 (40 MHz) or
+VHT20 (20 MHz) without downgrading to legacy HT (802.11n), controlled via
+the per-wiphy sysfs attribute /sys/class/ieee80211/<phy>/sta_vht_max_bw
+(valid values: 0 = default/unconstrained, 20, 40, 80).
+
+When set to 20 or 40 on 5 GHz:
+1. Keep conn->mode at IEEE80211_CONN_MODE_VHT and clamp conn->bw_limit
+   to 20/40 MHz in ieee80211_determine_our_sta_mode().
+2. Downgrade chanreq->oper to conn->bw_limit (preserving VHT mode) in
+   ieee80211_determine_chan_mode() so the driver/radio tunes to the
+   narrower channel width and sets the AP peer PHY mode to VHT40/VHT20.
+3. Advertise WLAN_EID_OPMODE_NOTIF in Association Request right after
+   VHT Capabilities IE and send a follow-up VHT Operating Mode Notification
+   Action frame upon association success so the upstream AP limits DL
+   transmissions to the requested VHT bandwidth.
+
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -1631,6 +1631,9 @@
+ 
+ 	/* number of RX chains the hardware has */
+ 	u8 rx_chains;
++
++	/* optional 5 GHz STA VHT max bandwidth override (0, 20, 40, 80 MHz) */
++	u8 sta_vht_max_bw;
+ 
+ 	/* bitmap of which sbands were copied */
+ 	u8 sband_allocated;
+--- a/net/mac80211/main.c
++++ b/net/mac80211/main.c
+@@ -21,6 +21,7 @@
+ #include <linux/rtnetlink.h>
+ #include <linux/bitmap.h>
+ #include <linux/inetdevice.h>
++#include <linux/sysfs.h>
+ #include <net/net_namespace.h>
+ #include <net/dropreason.h>
+ #include <net/cfg80211.h>
+@@ -33,6 +34,36 @@
+ #include "wep.h"
+ #include "led.h"
+ #include "debugfs.h"
++
++static ssize_t sta_vht_max_bw_show(struct device *dev,
++				   struct device_attribute *attr, char *buf)
++{
++	struct wiphy *wiphy = container_of(dev, struct wiphy, dev);
++	struct ieee80211_local *local = wiphy_priv(wiphy);
++
++	return sysfs_emit(buf, "%u\n", READ_ONCE(local->sta_vht_max_bw));
++}
++
++static ssize_t sta_vht_max_bw_store(struct device *dev,
++				    struct device_attribute *attr,
++				    const char *buf, size_t count)
++{
++	struct wiphy *wiphy = container_of(dev, struct wiphy, dev);
++	struct ieee80211_local *local = wiphy_priv(wiphy);
++	u8 val;
++	int ret;
++
++	ret = kstrtou8(buf, 10, &val);
++	if (ret)
++		return ret;
++
++	if (val != 0 && val != 20 && val != 40 && val != 80)
++		return -EINVAL;
++
++	WRITE_ONCE(local->sta_vht_max_bw, val);
++	return count;
++}
++static DEVICE_ATTR_RW(sta_vht_max_bw);
+ 
+ void ieee80211_configure_filter(struct ieee80211_local *local)
+ {
+@@ -1649,6 +1680,13 @@
+ 	if (result < 0)
+ 		goto fail_wiphy_register;
+ 
++	result = device_create_file(&local->hw.wiphy->dev,
++				    &dev_attr_sta_vht_max_bw);
++	if (result)
++		wiphy_warn(local->hw.wiphy,
++			   "failed to create sta_vht_max_bw sysfs attr: %d\n",
++			   result);
++
+ 	debugfs_hw_add(local);
+ 	rate_control_add_debugfs(local);
+ 
+@@ -1679,6 +1717,7 @@
+ #if defined(CONFIG_INET) || defined(CONFIG_IPV6)
+  fail_ifa:
+ #endif
++	device_remove_file(&local->hw.wiphy->dev, &dev_attr_sta_vht_max_bw);
+ 	wiphy_unregister(local->hw.wiphy);
+  fail_wiphy_register:
+  fail_band:
+@@ -1741,6 +1780,7 @@
+ 	skb_queue_purge(&local->skb_queue);
+ 	skb_queue_purge(&local->skb_queue_unreliable);
+ 
++	device_remove_file(&local->hw.wiphy->dev, &dev_attr_sta_vht_max_bw);
+ 	wiphy_unregister(local->hw.wiphy);
+ 	destroy_workqueue(local->workqueue);
+ 	ieee80211_led_exit(local);
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -1214,6 +1214,7 @@
+ 		.conn = conn,
+ 	};
+ 	int ret;
++	bool bw_limit_downgraded = false;
+ 
+ again:
+ 	parse_params.mode = conn->mode;
+@@ -1334,6 +1335,12 @@
+ 
+ 	ieee80211_set_chanreq_ap(sdata, chanreq, conn, ap_chandef);
+ 
++	while (conn->bw_limit <
++	       ieee80211_min_bw_limit_from_chandef(&chanreq->oper)) {
++		ieee80211_chandef_downgrade(&chanreq->oper, NULL);
++		bw_limit_downgraded = true;
++	}
++
+ 	while (!ieee80211_chandef_usable(sdata, &chanreq->oper,
+ 					 IEEE80211_CHAN_DISABLED)) {
+ 		if (chanreq->oper.width == NL80211_CHAN_WIDTH_20_NOHT) {
+@@ -1370,9 +1377,16 @@
+ 				     IEEE80211_CHAN_NO_UHR))
+ 		conn->mode = IEEE80211_CONN_MODE_EHT;
+ 
+-	if (chanreq->oper.width != ap_chandef->width || ap_mode != conn->mode)
+-		link_id_info(sdata, link_id,
+-			     "regulatory prevented using AP config, downgraded\n");
++	if (chanreq->oper.width != ap_chandef->width || ap_mode != conn->mode) {
++		if (bw_limit_downgraded && ap_mode == conn->mode)
++			link_id_info(sdata, link_id,
++				     "limiting STA bandwidth to %d MHz (%s)\n",
++				     20 * (1 << conn->bw_limit),
++				     ieee80211_conn_mode_str(conn->mode));
++		else
++			link_id_info(sdata, link_id,
++				     "regulatory prevented using AP config, downgraded\n");
++	}
+ 
+ 	if (conn->mode >= IEEE80211_CONN_MODE_HT &&
+ 	    !ieee80211_verify_sta_ht_mcs_support(sdata, sband,
+@@ -1852,7 +1866,8 @@
+ 	 * capable of 40 MHz -- some broken APs will never fall
+ 	 * back to trying to transmit in 20 MHz.
+ 	 */
+-	if (conn->bw_limit <= IEEE80211_CONN_BW_LIMIT_20) {
++	if (conn->bw_limit <= IEEE80211_CONN_BW_LIMIT_20 &&
++	    conn->mode < IEEE80211_CONN_MODE_VHT) {
+ 		cap &= ~IEEE80211_HT_CAP_SUP_WIDTH_20_40;
+ 		cap &= ~IEEE80211_HT_CAP_SGI_40;
+ 	}
+@@ -2140,8 +2155,98 @@
+ 	return noffset;
+ }
+ 
+-#define PRESENT_ELEMS_MAX	8
++#define PRESENT_ELEMS_MAX	9
+ #define PRESENT_ELEM_EXT_OFFS	0x100
++
++static u8
++ieee80211_sta_vht_opmode_byte(struct ieee80211_sub_if_data *sdata,
++			      struct ieee80211_supported_band *sband,
++			      const struct ieee80211_conn_settings *conn)
++{
++	struct ieee80211_local *local = sdata->local;
++	u16 rx_mcs_map = le16_to_cpu(sband->vht_cap.vht_mcs.rx_mcs_map);
++	u8 rx_nss = 1;
++	u8 bw;
++	int i;
++
++	for (i = 7; i >= 0; i--) {
++		if (((rx_mcs_map >> (2 * i)) & 3) !=
++		    IEEE80211_VHT_MCS_NOT_SUPPORTED) {
++			rx_nss = i + 1;
++			break;
++		}
++	}
++
++	if (local->rx_chains && rx_nss > local->rx_chains)
++		rx_nss = local->rx_chains;
++	rx_nss = clamp_t(u8, rx_nss, 1, 8);
++
++	switch (conn->bw_limit) {
++	case IEEE80211_CONN_BW_LIMIT_20:
++		bw = IEEE80211_OPMODE_NOTIF_CHANWIDTH_20MHZ;
++		break;
++	case IEEE80211_CONN_BW_LIMIT_40:
++		bw = IEEE80211_OPMODE_NOTIF_CHANWIDTH_40MHZ;
++		break;
++	default:
++		bw = IEEE80211_OPMODE_NOTIF_CHANWIDTH_80MHZ;
++		break;
++	}
++
++	return bw | ((rx_nss - 1) << IEEE80211_OPMODE_NOTIF_RX_NSS_SHIFT);
++}
++
++static void ieee80211_send_vht_opmode_notif(struct ieee80211_sub_if_data *sdata)
++{
++	struct ieee80211_local *local = sdata->local;
++	struct ieee80211_link_data *link;
++
++	for_each_link_data(sdata, link) {
++		struct ieee80211_channel *chan = link->conf->chanreq.oper.chan;
++		struct ieee80211_supported_band *sband;
++		struct ieee80211_mgmt *mgmt;
++		struct sk_buff *skb;
++		u8 opmode;
++
++		if (!chan || chan->band != NL80211_BAND_5GHZ)
++			continue;
++		if (link->u.mgd.conn.mode != IEEE80211_CONN_MODE_VHT ||
++		    link->u.mgd.conn.bw_limit > IEEE80211_CONN_BW_LIMIT_40)
++			continue;
++
++		sband = local->hw.wiphy->bands[chan->band];
++		if (!sband || !sband->vht_cap.vht_supported)
++			continue;
++
++		opmode = ieee80211_sta_vht_opmode_byte(sdata, sband,
++						       &link->u.mgd.conn);
++
++		skb = dev_alloc_skb(IEEE80211_MIN_ACTION_SIZE(vht_opmode_notif) +
++				    local->hw.extra_tx_headroom);
++		if (!skb)
++			continue;
++
++		skb_reserve(skb, local->hw.extra_tx_headroom);
++		mgmt = skb_put_zero(skb,
++				    IEEE80211_MIN_ACTION_SIZE(vht_opmode_notif));
++		mgmt->frame_control = cpu_to_le16(IEEE80211_FTYPE_MGMT |
++						  IEEE80211_STYPE_ACTION);
++		memcpy(mgmt->da, link->u.mgd.bssid, ETH_ALEN);
++		memcpy(mgmt->sa, link->conf->addr, ETH_ALEN);
++		memcpy(mgmt->bssid, link->u.mgd.bssid, ETH_ALEN);
++		mgmt->u.action.category = WLAN_CATEGORY_VHT;
++		mgmt->u.action.action_code = WLAN_VHT_ACTION_OPMODE_NOTIF;
++		mgmt->u.action.vht_opmode_notif.operating_mode = opmode;
++
++		link_info(link,
++			  "sending VHT OPMODE notification (0x%02x, max %d MHz)\n",
++			  opmode, 20 * (1 << link->u.mgd.conn.bw_limit));
++
++		ieee80211_tx_skb_tid(sdata, skb, 7,
++				     ieee80211_vif_is_mld(&sdata->vif) ?
++				     link->link_id : -1);
++	}
++}
+ 
+ static void
+ ieee80211_assoc_add_ml_elem(struct ieee80211_sub_if_data *sdata,
+@@ -2286,6 +2391,21 @@
+ 		if (link)
+ 			link->conf->mu_mimo_owner = mu_mimo_owner;
+ 		ADD_PRESENT_ELEM(WLAN_EID_VHT_CAPABILITY);
++
++		if (sband->band == NL80211_BAND_5GHZ &&
++		    assoc_data->link[link_id].conn.bw_limit <=
++		    IEEE80211_CONN_BW_LIMIT_40 &&
++		    !(extra_elems &&
++		      cfg80211_find_ie(WLAN_EID_OPMODE_NOTIF, extra_elems,
++				       extra_elems_len))) {
++			u8 *pos = skb_put(skb, 3);
++
++			*pos++ = WLAN_EID_OPMODE_NOTIF;
++			*pos++ = 1;
++			*pos++ = ieee80211_sta_vht_opmode_byte(sdata, sband,
++					&assoc_data->link[link_id].conn);
++			ADD_PRESENT_ELEM(WLAN_EID_OPMODE_NOTIF);
++		}
+ 	}
+ 
+ 	/* if present, add any custom IEs that go before HE */
+@@ -2561,6 +2681,7 @@
+ 	/* HT, VHT, HE, EHT */
+ 	size += 2 + sizeof(struct ieee80211_ht_cap);
+ 	size += 2 + sizeof(struct ieee80211_vht_cap);
++	size += 3; /* WLAN_EID_OPMODE_NOTIF */
+ 	size += 2 + 1 + sizeof(struct ieee80211_he_cap_elem) +
+ 		sizeof(struct ieee80211_he_mcs_nss_supp) +
+ 		IEEE80211_HE_PPE_THRES_MAX_LEN;
+@@ -6632,6 +6753,34 @@
+ 				 "no VHT 160 MHz capability on 5 GHz, limiting to 80 MHz");
+ 	}
+ 
++	if (is_5ghz) {
++		u8 vht_max_bw = READ_ONCE(sdata->local->sta_vht_max_bw);
++
++		if (vht_max_bw == 20) {
++			conn->mode = IEEE80211_CONN_MODE_VHT;
++			conn->bw_limit = IEEE80211_CONN_BW_LIMIT_20;
++			mlme_link_id_dbg(sdata, link_id,
++					 "VHT max BW override: 20 MHz\n");
++			goto out;
++		} else if (vht_max_bw == 40) {
++			conn->mode = IEEE80211_CONN_MODE_VHT;
++			conn->bw_limit = min_t(enum ieee80211_conn_bw_limit,
++					       conn->bw_limit,
++					       IEEE80211_CONN_BW_LIMIT_40);
++			mlme_link_id_dbg(sdata, link_id,
++					 "VHT max BW override: 40 MHz\n");
++			goto out;
++		} else if (vht_max_bw == 80) {
++			conn->mode = IEEE80211_CONN_MODE_VHT;
++			conn->bw_limit = min_t(enum ieee80211_conn_bw_limit,
++					       conn->bw_limit,
++					       IEEE80211_CONN_BW_LIMIT_80);
++			mlme_link_id_dbg(sdata, link_id,
++					 "VHT max BW override: 80 MHz\n");
++			goto out;
++		}
++	}
++
+ 	if (req && req->flags & ASSOC_REQ_DISABLE_HE) {
+ 		mlme_link_id_dbg(sdata, link_id,
+ 				 "HE disabled by flag, limiting to HT/VHT\n");
+@@ -7250,6 +7399,7 @@
+ 	ieee80211_sta_reset_conn_monitor(sdata);
+ 
+ 	ieee80211_send_uhr_omp_req_dbe(sdata, ~0, true);
++	ieee80211_send_vht_opmode_notif(sdata);
+ 
+ 	return true;
+ out_err:
