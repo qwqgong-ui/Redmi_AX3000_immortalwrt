@@ -113,13 +113,6 @@ function setup_sta(data, config, phy_features) {
 	switch(config.mode) {
 	case 'sta':
 		set_default(config, 'multi_ap_backhaul_sta', config.multi_ap);
-		if (data.htmode in [ 'NOHT' ])
-			set_default(config, 'disable_ht', true);
-		else if (data.htmode in [ 'HT20' ]) {
-			set_default(config, 'disable_ht40', true);
-			set_default(config, 'disable_vht', true);
-		} else if (data.htmode in [ 'HT40', 'HT40+', 'HT40-' ])
-			set_default(config, 'disable_vht', true);
 		break;
 
 	case 'adhoc':
@@ -356,21 +349,6 @@ export function generate(config_list, data, interface) {
 		fs.rename(file_name, file_name + '.prev');
 	dump_network(file_name);
 
-	let sta_vht_max_bw = 0;
-	if (interface.config.mode == 'sta') {
-		switch (data.config.htmode) {
-		case 'VHT20':
-			sta_vht_max_bw = 20;
-			break;
-		case 'VHT40':
-			sta_vht_max_bw = 40;
-			break;
-		case 'VHT80':
-			sta_vht_max_bw = 80;
-			break;
-		}
-	}
-
 	let config = {
 		mode: interface.config.mode,
 		ctrl: interface.config.ctrl_interface,
@@ -379,8 +357,7 @@ export function generate(config_list, data, interface) {
 		'4addr': !!interface.config.wds,
 		mlo: !!interface.config.mlo,
 		freq_list: data.config.scan_list,
-		powersave: false,
-		sta_vht_max_bw
+		powersave: false
 	};
 
 	if (!interface.config.default_macaddr)
