@@ -2295,7 +2295,9 @@ def test_ax3000_lan_rtt_optimizations():
     p002_txt = fw4_p002.read_text()
     for token in (
         "has_helper", "has_dstnat", "has_raw_pre", "has_raw_out",
-        "has_mangle_pre", "has_mangle_in", "has_mangle_out",
+        "has_mtu_fix", "has_mangle_pre", "has_mangle_post",
+        "has_mangle_in", "has_mangle_out", "has_mangle_fwd",
+        "{% if (has_mangle_post): %}", "{% if (has_mangle_fwd): %}",
         "synflood_exempt_devs", "iifname != {{ fw4.set(synflood_exempt_devs) }}",
     ):
         assert token in p002_txt, token

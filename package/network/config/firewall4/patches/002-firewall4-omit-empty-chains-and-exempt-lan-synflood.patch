@@ -2,18 +2,19 @@ From: Redmi AX3000 LAN RTT Optimization
 Subject: [PATCH] firewall4: omit empty base chains and exempt accept-policy LAN from syn_flood
 
 1. Skip emitting empty netfilter base chains (prerouting, dstnat,
-   raw_prerouting, raw_output, mangle_prerouting, mangle_input,
-   mangle_output) when no rules, redirects, helpers, notrack flags,
-   fullcone NAT, or chain includes reference them. This eliminates 7
-   redundant per-packet netfilter hook traversals while automatically
-   re-emitting any chain as soon as a UCI rule or include uses it.
+   raw_prerouting, raw_output, mangle_prerouting, mangle_postrouting,
+   mangle_input, mangle_output, mangle_forward) when no rules, redirects,
+   helpers, notrack flags, fullcone NAT, mtu_fix zones, or chain includes
+   reference them. This eliminates up to 9 redundant per-packet netfilter
+   hook traversals while automatically re-emitting any chain as soon as a
+   UCI rule, mtu_fix zone, or include uses it.
 2. Exempt trusted LAN zone devices (zone.name == "lan" and
    zone.input == "accept") from the global 25/sec syn_flood rate limiter
    while preserving full WAN SYN flood protection and all input_lan rules.
 ---
 --- a/root/usr/share/firewall4/templates/ruleset.uc
 +++ b/root/usr/share/firewall4/templates/ruleset.uc
-@@ -3,6 +3,24 @@
+@@ -3,6 +3,27 @@
  	let available_helpers = filter(fw4.helpers(), h => h.available);
  	let defined_ipsets = fw4.ipsets();
  	let zones_with_limits = filter(fw4.zones(), z => z.log_limit);
@@ -27,9 +28,12 @@ Subject: [PATCH] firewall4: omit empty base chains and exempt accept-policy LAN 
 +		has_chain_inc("dstnat");
 +	let has_raw_pre = has_notrack || has_chain_inc("raw_prerouting");
 +	let has_raw_out = has_notrack || has_chain_inc("raw_output");
++	let has_mtu_fix = length(filter(fw4.zones(), z => z.mtu_fix && length(z.match_rules) > 0)) > 0;
 +	let has_mangle_pre = length(fw4.rules("mangle_prerouting")) > 0 || has_chain_inc("mangle_prerouting");
++	let has_mangle_post = has_mtu_fix || length(fw4.rules("mangle_postrouting")) > 0 || has_chain_inc("mangle_postrouting");
 +	let has_mangle_in = length(fw4.rules("mangle_input")) > 0 || has_chain_inc("mangle_input");
 +	let has_mangle_out = length(fw4.rules("mangle_output")) > 0 || has_chain_inc("mangle_output");
++	let has_mangle_fwd = has_mtu_fix || length(fw4.rules("mangle_forward")) > 0 || has_chain_inc("mangle_forward");
 +	let synflood_exempt_devs = [];
 +	for (let zone in fw4.zones()) {
 +		if (zone.name == "lan" && zone.input == "accept" && length(zone.match_devices) > 0)
@@ -38,7 +42,7 @@ Subject: [PATCH] firewall4: omit empty base chains and exempt accept-policy LAN 
  -%}
  
  table inet fw4
-@@ -120,7 +138,11 @@
+@@ -120,7 +141,11 @@
  {% fw4.includes('chain-prepend', 'input') %}
  		ct state vmap { established : accept, related : accept{% if (fw4.default_option("drop_invalid")): %}, invalid : drop{% endif %} } comment "!fw4: Handle inbound flows"
  {% if (fw4.default_option("synflood_protect") && fw4.default_option("synflood_rate")): %}
@@ -50,7 +54,7 @@ Subject: [PATCH] firewall4: omit empty base chains and exempt accept-policy LAN 
  {% endif %}
  {% for (let rule in fw4.rules("input")): %}
  		{%+ include("rule.uc", { fw4, zone: null, rule }) %}
-@@ -182,6 +204,7 @@
+@@ -182,6 +207,7 @@
  {% endif %}
  	}
  
@@ -58,7 +62,7 @@ Subject: [PATCH] firewall4: omit empty base chains and exempt accept-policy LAN 
  	chain prerouting {
  		type filter hook prerouting priority filter; policy accept;
  {% for (let zone in fw4.zones()): %}
-@@ -196,6 +219,7 @@
+@@ -196,6 +222,7 @@
  {%  endif %}
  {% endfor %}
  	}
@@ -66,7 +70,7 @@ Subject: [PATCH] firewall4: omit empty base chains and exempt accept-policy LAN 
  
  	chain handle_reject {
  		meta l4proto tcp reject with {{
-@@ -294,6 +318,7 @@
+@@ -294,6 +321,7 @@
  	# NAT rules
  	#
  
@@ -74,7 +78,7 @@ Subject: [PATCH] firewall4: omit empty base chains and exempt accept-policy LAN 
  	chain dstnat {
  		type nat hook prerouting priority dstnat; policy accept;
  {% fw4.includes('chain-prepend', 'dstnat') %}
-@@ -309,6 +334,7 @@
+@@ -309,6 +337,7 @@
  {% endfor %}
  {% fw4.includes('chain-append', 'dstnat') %}
  	}
@@ -82,7 +86,7 @@ Subject: [PATCH] firewall4: omit empty base chains and exempt accept-policy LAN 
  
  	chain srcnat {
  		type nat hook postrouting priority srcnat; policy accept;
-@@ -379,6 +405,7 @@
+@@ -379,6 +408,7 @@
  	# Raw rules (notrack)
  	#
  
@@ -90,7 +94,7 @@ Subject: [PATCH] firewall4: omit empty base chains and exempt accept-policy LAN 
  	chain raw_prerouting {
  		type filter hook prerouting priority raw; policy accept;
  {% for (let zone in fw4.zones()): %}
-@@ -394,7 +421,9 @@
+@@ -394,7 +424,9 @@
  {% endfor %}
  {% fw4.includes('chain-append', 'raw_prerouting') %}
  	}
@@ -100,7 +104,7 @@ Subject: [PATCH] firewall4: omit empty base chains and exempt accept-policy LAN 
  	chain raw_output {
  		type filter hook output priority raw; policy accept;
  {% fw4.includes('chain-prepend', 'raw_output') %}
-@@ -411,6 +440,7 @@
+@@ -411,6 +443,7 @@
  {% endfor %}
  {% fw4.includes('chain-append', 'raw_output') %}
  	}
@@ -108,7 +112,7 @@ Subject: [PATCH] firewall4: omit empty base chains and exempt accept-policy LAN 
  
  {% for (let zone in fw4.zones()): %}
  {%   if (zone.dflags.notrack): %}
-@@ -427,6 +457,7 @@
+@@ -427,6 +460,7 @@
  	# Mangle rules
  	#
  
@@ -116,23 +120,27 @@ Subject: [PATCH] firewall4: omit empty base chains and exempt accept-policy LAN 
  	chain mangle_prerouting {
  		type filter hook prerouting priority mangle; policy accept;
  {% fw4.includes('chain-prepend', 'mangle_prerouting') %}
-@@ -435,6 +466,7 @@
+@@ -435,7 +469,9 @@
  {% endfor %}
  {% fw4.includes('chain-append', 'mangle_prerouting') %}
  	}
 +{% endif %}
  
++{% if (has_mangle_post): %}
  	chain mangle_postrouting {
  		type filter hook postrouting priority mangle; policy accept;
-@@ -452,6 +484,7 @@
+ {% fw4.includes('chain-prepend', 'mangle_postrouting') %}
+@@ -451,7 +487,9 @@
+ {% endfor %}
  {% fw4.includes('chain-append', 'mangle_postrouting') %}
  	}
++{% endif %}
  
 +{% if (has_mangle_in): %}
  	chain mangle_input {
  		type filter hook input priority mangle; policy accept;
  {% fw4.includes('chain-prepend', 'mangle_input') %}
-@@ -460,7 +493,9 @@
+@@ -460,7 +498,9 @@
  {% endfor %}
  {% fw4.includes('chain-append', 'mangle_input') %}
  	}
@@ -142,11 +150,21 @@ Subject: [PATCH] firewall4: omit empty base chains and exempt accept-policy LAN 
  	chain mangle_output {
  		type route hook output priority mangle; policy accept;
  {% fw4.includes('chain-prepend', 'mangle_output') %}
-@@ -469,6 +504,7 @@
+@@ -469,7 +509,9 @@
  {% endfor %}
  {% fw4.includes('chain-append', 'mangle_output') %}
  	}
 +{% endif %}
  
++{% if (has_mangle_fwd): %}
  	chain mangle_forward {
  		type filter hook forward priority mangle; policy accept;
+ {% fw4.includes('chain-prepend', 'mangle_forward') %}
+@@ -485,6 +527,7 @@
+ {% endfor %}
+ {% fw4.includes('chain-append', 'mangle_forward') %}
+ 	}
++{% endif %}
+ {% fw4.includes('table-append') %}
+ }
+ {% fw4.includes('ruleset-append') %}
