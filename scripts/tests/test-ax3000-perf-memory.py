@@ -249,6 +249,7 @@ def test_profile_and_kconfig_merge():
         "# CONFIG_ARM64_SVE is not set",
         "# CONFIG_ARM64_SW_TTBR0_PAN is not set",
         "CONFIG_BLK_DEV_LOOP=y",
+        "CONFIG_BPF_JIT_ALWAYS_ON=y",
         "# CONFIG_UNMAP_KERNEL_AT_EL0 is not set",
         "# CONFIG_COREDUMP is not set",
         "# CONFIG_DEVMEM is not set",
@@ -269,7 +270,7 @@ def test_profile_and_kconfig_merge():
         "# CONFIG_KEYS is not set",
         "# CONFIG_MPTCP is not set",
         "# CONFIG_NF_CONNTRACK_TIMEOUT is not set",
-        "# CONFIG_SCHED_MC is not set",
+        "CONFIG_SCHED_MC=y",
         "# CONFIG_SCHED_SMT is not set",
         "# CONFIG_IIO is not set",
         "# CONFIG_MIKROTIK is not set",
@@ -317,6 +318,7 @@ def test_profile_and_kconfig_merge():
         "CONFIG_ZRAM_BACKEND_LZO=y",
         "CONFIG_ZRAM_BACKEND_ZSTD=y",
         "CONFIG_ZRAM_DEF_COMP_ZSTD=y",
+        "# CONFIG_ZRAM_MULTI_COMP is not set",
         "CONFIG_IO_URING=y",
         "CONFIG_SQUASHFS_FRAGMENT_CACHE_SIZE=2",
         # Other ipq50xx boards and IPQ5018 hardware still require these:
@@ -351,6 +353,9 @@ def test_profile_and_kconfig_merge():
     ipq50xx_kcfg = (ROOT / "target/linux/qualcommax/ipq50xx/config-default").read_text()
     ipq50xx_lines = set(ipq50xx_kcfg.splitlines())
     assert "CONFIG_NET_DSA_QCA8K_LEDS_SUPPORT=y" in ipq50xx_lines
+    assert "CONFIG_BPF_JIT_ALWAYS_ON=y" in ipq50xx_lines
+    assert "# CONFIG_SCHED_MC is not set" not in ipq50xx_lines
+    assert "# CONFIG_SCHED_SMT is not set" in ipq50xx_lines
     assert "# CONFIG_BLK_DEV_LOOP is not set" not in ipq50xx_kcfg
     assert {
         "CONFIG_HZ=1000",
@@ -844,10 +849,11 @@ int main(void) {
         ahb_ab.ext_irq_grp[i].napi_ndev = &ndev_ahb[i];
         pci_ab.ext_irq_grp[i].napi_ndev = &ndev_pci[i];
     }
-    /* Match live IPQ5018 AHB (groups 0, 4, 6 active: 4 IRQs) and QCN6122 PCIC (group 3 active: 1 IRQ). */
-    ahb_ab.ext_irq_grp[0].num_irq = 1;
+    /* Match live IPQ5018 AHB (groups 3, 4 active: 3 IRQs after 999-9987 skips rxdma2host group 0)
+     * and QCN6122 PCIC (group 3 active: 1 IRQ).
+     */
+    ahb_ab.ext_irq_grp[3].num_irq = 1;
     ahb_ab.ext_irq_grp[4].num_irq = 2;
-    ahb_ab.ext_irq_grp[6].num_irq = 1;
     pci_ab.ext_irq_grp[3].num_irq = 1;
 
     ath11k_ahb_ext_irq_enable(&ahb_ab);
@@ -868,7 +874,7 @@ int main(void) {
         assert(ndev_pci[i].threaded_calls == (pci_ab.ext_irq_grp[i].num_irq ? 1 : 0));
         pci_threads += ndev_pci[i].threaded_calls;
     }
-    assert(ahb_threads == 3 && pci_threads == 1);
+    assert(ahb_threads == 2 && pci_threads == 1);
 
     /* Simulate crash recovery disable + re-enable cycle: empty groups must still skip dev_set_threaded(). */
     for (int i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++) {
@@ -904,7 +910,95 @@ int main(void) {
             check=True,
         )
         subprocess.run([str(exe)], check=True)
-    print("PASS 999-9983 ath11k patch: fuzz=0 apply + 4/22 threaded NAPIs (18 dead threads eliminated), recovery & host-mode under ASan/UBSan")
+
+    # Verify 999-9987 (!nss_offload guard on rxdma2host in ahb.c) applies with --fuzz=0
+    # and skips rxdma2host only when nss_offload is true.
+    p9987 = ROOT / "package/kernel/mac80211/patches/nss-extra/ath11k/999-9987-ath11k-ahb-skip-rxdma2host-irq-when-nss-offload.patch"
+    p9988 = ROOT / "package/kernel/mac80211/patches/nss-extra/ath11k/999-9988-ath11k-tighten-default-mon-status-filter-to-data.patch"
+    assert p9987.exists() and p9988.exists()
+
+    ahb_rxdma_orig = (
+        "\t\t\t\tirq_grp->irqs[num_irq++] = reo2host_status;\n"
+        "\n"
+        "\t\t\tif (j < ab->hw_params.max_radios) {\n"
+        "\t\t\t\tif (ab->hw_params.ring_mask->rxdma2host[i] & BIT(j)) {\n"
+        "\t\t\t\t\tirq_grp->irqs[num_irq++] =\n"
+        "\t\t\t\t\t\trxdma2host_destination_ring_mac1 -\n"
+        "\t\t\t\t\t\tath11k_hw_get_mac_from_pdev_id(hw, j);\n"
+    )
+    mac_filter_orig = (
+        "const struct htt_rx_ring_tlv_filter ath11k_mac_mon_status_filter_default = {\n"
+        "\t.rx_filter = HTT_RX_FILTER_TLV_FLAGS_MPDU_START |\n"
+        "\t\t     HTT_RX_FILTER_TLV_FLAGS_PPDU_END_USER_STATS |\n"
+        "\t\t     HTT_RX_FILTER_TLV_FLAGS_PPDU_END |\n"
+        "\t\t     HTT_RX_FILTER_TLV_FLAGS_PPDU_END_STATUS_DONE,\n"
+        "\t.pkt_filter_flags0 = HTT_RX_FP_MGMT_FILTER_FLAGS0,\n"
+        "\t.pkt_filter_flags1 = HTT_RX_FP_MGMT_FILTER_FLAGS1,\n"
+        "\t.pkt_filter_flags2 = HTT_RX_FP_CTRL_FILTER_FLASG2,\n"
+        "\t.pkt_filter_flags3 = HTT_RX_FP_DATA_FILTER_FLASG3 |\n"
+        "\t\t\t     HTT_RX_FP_CTRL_FILTER_FLASG3\n"
+        "};\n"
+        "\n"
+        "#define ATH11K_MAC_FIRST_OFDM_RATE_IDX 4\n"
+    )
+    with tempfile.TemporaryDirectory(prefix="ath11k-9987-9988-test-") as tmp:
+        tree = Path(tmp)
+        ath = tree / "drivers/net/wireless/ath/ath11k"
+        ath.mkdir(parents=True)
+        (ath / "ahb.c").write_text("\n" * 623 + ahb_rxdma_orig)
+        (ath / "mac.c").write_text("\n" * 232 + mac_filter_orig)
+        r1 = subprocess.run(["patch", "-p1", "--fuzz=0", "-i", str(p9987)], cwd=tree, text=True, capture_output=True)
+        assert r1.returncode == 0, (r1.stdout, r1.stderr)
+        r2 = subprocess.run(["patch", "-p1", "--fuzz=0", "-i", str(p9988)], cwd=tree, text=True, capture_output=True)
+        assert r2.returncode == 0, (r2.stdout, r2.stderr)
+        patched_rxdma = (ath / "ahb.c").read_text().strip()
+        assert "if (!nss_offload && ab->hw_params.ring_mask->rxdma2host[i] & BIT(j)) {" in patched_rxdma
+        patched_mac = (ath / "mac.c").read_text().strip()
+        assert ".pkt_filter_flags0 = 0," in patched_mac
+        assert ".pkt_filter_flags1 = 0," in patched_mac
+        assert ".pkt_filter_flags2 = 0," in patched_mac
+        assert ".pkt_filter_flags3 = HTT_RX_FP_DATA_FILTER_FLASG3\n" in patched_mac
+        assert "HTT_RX_FILTER_TLV_FLAGS_PPDU_END_USER_STATS" in patched_mac
+        assert "HTT_RX_FP_CTRL_FILTER_FLASG3" not in patched_mac
+
+        # Execute the patched rxdma2host selection logic under ASan/UBSan for both nss_offload=1 and 0.
+        rxdma_body = "\n".join(patched_rxdma.splitlines()[2:]) + "\t\t\t\t}\n\t\t\t}\n"
+        csrc = tree / "rxdma_test.c"
+        cexe = tree / "rxdma_test"
+        csrc.write_text(
+            r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#define BIT(n) (1U << (n))
+enum { rxdma2host_destination_ring_mac1 = 14 };
+struct ring_mask { uint8_t rxdma2host[11]; };
+struct ath11k_hw_params { int max_radios; struct ring_mask *ring_mask; };
+struct ath11k_ext_irq_grp { int irqs[4]; };
+struct ath11k_base { struct ath11k_hw_params hw_params; };
+static int ath11k_hw_get_mac_from_pdev_id(struct ath11k_hw_params *hw, int j) { (void)hw; return j; }
+static int count_rxdma_irqs(bool nss_offload) {
+    struct ring_mask rm = { .rxdma2host = { 1 } };
+    struct ath11k_base ab_s = { .hw_params = { .max_radios = 1, .ring_mask = &rm } };
+    struct ath11k_base *ab = &ab_s;
+    struct ath11k_hw_params *hw = &ab->hw_params;
+    struct ath11k_ext_irq_grp grp = {0}, *irq_grp = &grp;
+    int i = 0, j = 0, num_irq = 0;
+'''
+            + rxdma_body
+            + r'''
+    return num_irq;
+}
+int main(void) {
+    assert(count_rxdma_irqs(true) == 0);
+    assert(count_rxdma_irqs(false) == 1);
+    return 0;
+}
+'''
+        )
+        subprocess.run(["cc", "-std=gnu11", "-Wall", "-Werror", "-fsanitize=address,undefined", str(csrc), "-o", str(cexe)], check=True)
+        subprocess.run([str(cexe)], check=True)
+    print("PASS 999-9983/999-9987/999-9988 ath11k patches: fuzz=0 apply + 3/22 threaded NAPIs (19 dead threads eliminated), rxdma2host !nss_offload guard, data-only mon_status filter under ASan/UBSan")
 
 
 def test_sysctl_conf_syntax():
@@ -918,13 +1012,16 @@ def test_sysctl_conf_syntax():
         values[key.strip()] = val.strip()
     assert values["vm.vfs_cache_pressure"] == "200"
     assert values["vm.watermark_boost_factor"] == "0"
-    assert values["net.core.rmem_default"] == "65536"
-    assert values["net.core.wmem_default"] == "65536"
+    assert values["vm.compaction_proactiveness"] == "0"
+    assert values["net.core.rmem_default"] == "262144"
+    assert values["net.core.wmem_default"] == "262144"
     assert values["net.ipv4.tcp_rmem"] == "4096 131072 1048576"
     assert values["net.ipv4.tcp_notsent_lowat"] == "65536"
     assert values["net.ipv4.tcp_fastopen"] == "3"
+    assert values["net.ipv4.tcp_max_tw_buckets"] == "4096"
     assert values["net.ipv4.tcp_autocorking"] == "0"
     assert values["net.ipv4.tcp_comp_sack_delay_ns"] == "0"
+    assert values["net.ipv4.udp_mem"] == "2048 3072 4096"
     assert values["kernel.timer_migration"] == "0"
     assert values["net.core.netdev_budget"] == "300"
     assert values["net.core.netdev_budget_usecs"] == "2000"
@@ -947,7 +1044,47 @@ def test_sysctl_conf_syntax():
     assert int(values["net.core.wmem_default"]) <= int(values["net.core.wmem_max"])
     rmem_parts = [int(x) for x in values["net.ipv4.tcp_rmem"].split()]
     assert len(rmem_parts) == 3 and rmem_parts[0] <= rmem_parts[1] <= rmem_parts[2]
-    print("PASS 99-redmi-ax3000-net.conf: sysctl syntax and memory/TCP ordering invariants")
+    udp_parts = [int(x) for x in values["net.ipv4.udp_mem"].split()]
+    assert len(udp_parts) == 3 and udp_parts[0] <= udp_parts[1] <= udp_parts[2]
+
+    # Verify ax3000-vm-tune sets MGLRU min_ttl_ms=1000 on redmi,ax3000 without touching enabled,
+    # resets to 0 on stop, skips sibling boards, and handles missing sysfs cleanly.
+    vm_init = ROOT / "target/linux/qualcommax/ipq50xx/base-files/etc/init.d/ax3000-vm-tune"
+    assert vm_init.exists()
+    subprocess.run(["sh", "-n", str(vm_init)], check=True)
+    vm_raw = vm_init.read_text()
+    assert "lru_gen/enabled" not in vm_raw, "ax3000-vm-tune must never overwrite lru_gen/enabled"
+    assert "/etc/init.d/ax3000-vm-tune enable" in (ROOT / "target/linux/qualcommax/ipq50xx/base-files/etc/uci-defaults/99-redmi-ax3000-net-tune").read_text()
+    for board, has_node, exp_start, exp_stop in (
+        ("redmi,ax3000", True, "1000", "0"),
+        ("redmi,ax3000", False, None, None),
+        ("xiaomi,ax6000", True, "0", "0"),
+    ):
+        with tempfile.TemporaryDirectory(prefix="ax3000-vm-tune-") as tmp:
+            t = Path(tmp)
+            (t / "tmp/sysinfo").mkdir(parents=True)
+            (t / "tmp/sysinfo/board_name").write_text(board + "\n")
+            min_ttl = t / "sys/kernel/mm/lru_gen/min_ttl_ms"
+            enabled_f = t / "sys/kernel/mm/lru_gen/enabled"
+            if has_node:
+                min_ttl.parent.mkdir(parents=True)
+                min_ttl.write_text("0\n")
+                enabled_f.write_text("0x0001\n")
+            script = (
+                "\n".join(vm_raw.splitlines()[1:])
+                .replace("/tmp/sysinfo", str(t / "tmp/sysinfo"))
+                .replace("/sys/", str(t / "sys") + "/")
+            )
+            r_start = subprocess.run(["sh"], input=script + "\nstart\n", text=True, capture_output=True)
+            assert r_start.returncode == 0 and r_start.stderr == "", (board, has_node, r_start.stderr)
+            if has_node:
+                assert min_ttl.read_text().strip() == exp_start, (board, exp_start)
+                assert enabled_f.read_text().strip() == "0x0001"
+            r_stop = subprocess.run(["sh"], input=script + "\nstop\n", text=True, capture_output=True)
+            assert r_stop.returncode == 0 and r_stop.stderr == "", (board, has_node, r_stop.stderr)
+            if has_node:
+                assert min_ttl.read_text().strip() == exp_stop, (board, exp_stop)
+    print("PASS 99-redmi-ax3000-net.conf & ax3000-vm-tune: sysctl syntax/invariants + MGLRU min_ttl_ms=1000 boot tuning")
 
 
 def test_ath11k_nss_rx_buffer_2048():
@@ -2157,6 +2294,7 @@ elif cmd == "commit":
     assert up_db["sqm"]["nss_wwan"] == base_state["sqm"]["nss_wwan"]
     assert up_db["wireless"]["radio0"]["he_twt_responder"] == "0"
     assert up_db["wireless"]["radio0"]["he_spr_sr_control"] == "0"
+    assert up_db["wireless"]["radio0"]["he_spr_non_srg_obss_pd_max_offset"] == "20"
     assert up_db["wireless"]["radio0"]["rts"] == "2347"
     assert up_db["wireless"]["radio0"]["tx_queue_data2_burst"] == "1.0"
     assert up_db["wireless"]["radio0"]["cell_density"] == "1"
@@ -2164,10 +2302,21 @@ elif cmd == "commit":
     assert up_db["wireless"]["default_radio0"]["uapsd_advertisement_enabled"] == "0"
     assert up_db["wireless"]["radio1"] == base_state["wireless"]["radio1"]
     assert up_db["wireless"]["wifinet3"] == base_state["wireless"]["wifinet3"]
-    assert up_db["system"]["@system[0]"]["ax3000_latency_rev"] == "1"
+    assert up_db["system"]["@system[0]"]["ax3000_latency_rev"] == "2"
     assert up_ubus == []
 
-    # 3c. Idempotency: M3 A/B edits (e.g. cell_density=3, burst=0) are never clobbered and ubus is never called once rev=1.
+    # 3b-ii. Rev 1 -> Rev 2 upgrade adds he_spr_non_srg_obss_pd_max_offset=20 without clobbering user settings.
+    rev1_state = json.loads(json.dumps(up_db))
+    rev1_state["system"]["@system[0]"]["ax3000_latency_rev"] = "1"
+    del rev1_state["wireless"]["radio0"]["he_spr_non_srg_obss_pd_max_offset"]
+    rev1_state["wireless"]["radio0"]["cell_density"] = "3"
+    r12_db, _, r12_ubus = run_migration("redmi,ax3000", rev1_state, hotplug_stages=[None])
+    assert r12_db["system"]["@system[0]"]["ax3000_latency_rev"] == "2"
+    assert r12_db["wireless"]["radio0"]["he_spr_non_srg_obss_pd_max_offset"] == "20"
+    assert r12_db["wireless"]["radio0"]["cell_density"] == "3"
+    assert r12_ubus == []
+
+    # 3c. Idempotency: M3 A/B edits (e.g. cell_density=3, burst=0) are never clobbered and ubus is never called once rev=2.
     up_db["wireless"]["radio0"]["cell_density"] = "3"
     up_db["wireless"]["radio0"]["tx_queue_data2_burst"] = "0"
     re_db, _, re_ubus = run_migration("redmi,ax3000", up_db, hotplug_stages=[None, None])
@@ -2187,8 +2336,9 @@ elif cmd == "commit":
         factory_state,
         hotplug_stages=[only_radio1_wireless, base_state["wireless"], None],
     )
-    assert fac_nft is not None and fac_db["system"]["@system[0]"]["ax3000_latency_rev"] == "1"
+    assert fac_nft is not None and fac_db["system"]["@system[0]"]["ax3000_latency_rev"] == "2"
     assert fac_db["wireless"]["radio0"]["he_spr_sr_control"] == "0"
+    assert fac_db["wireless"]["radio0"]["he_spr_non_srg_obss_pd_max_offset"] == "20"
     assert fac_db["wireless"]["radio1"] == base_state["wireless"]["radio1"]
     assert fac_db["wireless"]["wifinet3"] == base_state["wireless"]["wifinet3"]
     assert fac_ubus == ["call network.wireless retry"]
@@ -2343,12 +2493,316 @@ def test_ax3000_lan_rtt_optimizations():
             assert has_tc == expect_tc, (board, cur_qdisc, cmds)
             assert has_ip == expect_ip, (board, cur_qdisc, cmds)
 
-    # Verify 99-redmi-ax3000-lan-rtt uci-defaults migration, idempotency, and sibling guard.
+    # Verify 99-redmi-ax3000-lan-rtt consolidates the 6 LAN rules into a single jump sub-chain,
+    # sets both table-prepend and chain-prepend firewall includes, and skips sibling boards.
     uci_txt = lan_uci.read_text()
-    assert 'oifname "br-lan" meta priority none' in uci_txt
-    assert "meta priority set 0:6" in uci_txt
+    assert "chain ax3000_lan_fast {" in uci_txt
+    assert 'oifname "br-lan" meta priority none jump ax3000_lan_fast' in uci_txt
+    assert uci_txt.count("meta priority set 0:6 return") == 6
     assert "ax3000_lan_rtt_rev" in uci_txt
-    print("PASS ax3000 LAN RTT optimizations: fw4 patch 002, pfifo_fast + cubic br-lan init/hotplug, nft fast-queue & uci-defaults")
+    for board, expect_files in (("redmi,ax3000", True), ("xiaomi,ax6000", False)):
+        with tempfile.TemporaryDirectory(prefix="ax3000-lan-uci-") as tmp:
+            t = Path(tmp)
+            (t / "tmp/sysinfo").mkdir(parents=True)
+            (t / "tmp/sysinfo/board_name").write_text(board + "\n")
+            (t / "etc").mkdir()
+            uci_calls = t / "uci.log"
+            script = (
+                uci_txt
+                .replace("/tmp/sysinfo", str(t / "tmp/sysinfo"))
+                .replace("/etc/nftables-ax3000-lan-fast-chain.nft", str(t / "etc/nftables-ax3000-lan-fast-chain.nft"))
+                .replace("/etc/nftables-ax3000-lan-fast.nft", str(t / "etc/nftables-ax3000-lan-fast.nft"))
+            )
+            harness = (
+                f'uci() {{\n'
+                f'  echo "$*" >> "{uci_calls}"\n'
+                f'  if [ "$2" = "get" ] && [ "$3" = "system.@system[0].ax3000_lan_rtt_rev" ]; then echo 1; fi\n'
+                f'}}\n'
+            )
+            res = subprocess.run(["sh"], input=harness + script, text=True, capture_output=True)
+            assert res.returncode == 0 and res.stderr == "", (board, res.stderr)
+            chain_f = t / "etc/nftables-ax3000-lan-fast-chain.nft"
+            jump_f = t / "etc/nftables-ax3000-lan-fast.nft"
+            assert chain_f.exists() == expect_files and jump_f.exists() == expect_files
+            if expect_files:
+                assert jump_f.read_text().strip().startswith('oifname "br-lan" meta priority none jump ax3000_lan_fast')
+                assert len(jump_f.read_text().strip().splitlines()) == 1
+                assert chain_f.read_text().count("meta priority set 0:6 return") == 6
+                calls = uci_calls.read_text().splitlines()
+                assert "-q set firewall.ax3000_lan_fast_chain.position=table-prepend" in calls, calls
+                assert "-q set firewall.ax3000_lan_fast.position=chain-prepend" in calls, calls
+                assert "-q set firewall.ax3000_lan_fast.chain=output" in calls, calls
+    print("PASS ax3000 LAN RTT optimizations: fw4 patch 002, pfifo_fast + cubic br-lan init/hotplug, nft ax3000_lan_fast jump sub-chain & uci-defaults")
+
+
+def test_nss_freq_on_demand_and_ecm_sync_period():
+    # 1. qca-nss-drv 0226: default-off dev.nss.clock.stats_enable stops 1 kHz stats when clock locked.
+    p226 = ROOT / "package/kernel/qca-nss-drv/patches/0226-nss_freq-make-fixed-clock-stats-on-demand.patch"
+    assert p226.exists()
+    nss_init_stub = (
+        "\tnss_runtime_samples.message_rate_limit = 0;\n"
+        "\tnss_runtime_samples.freq_scale_rate_limit_down = 0;\n"
+        "}\n"
+        "\n"
+        "/*\n"
+        " * nss_current_freq_handler()\n"
+        " *\tHandle Userspace Frequency Change Requests\n"
+        " */\n"
+        "static int nss_current_freq_handler(compat_const struct ctl_table *ctl, int write, void __user *buffer, size_t *lenp, loff_t *ppos)\n"
+        "{\n"
+        "\tint ret, i;\n"
+        "\n"
+        "\tBUG_ON(!nss_wq);\n"
+        "\n"
+        "\tret = proc_dointvec(ctl, write, buffer, lenp, ppos);\n"
+        "\n"
+        "\tif (!*lenp || (*ppos && !write)) {\n"
+        "\t\tprintk(\"Frequency Set to %d\\n\", nss_cmd_buf.current_freq);\n"
+        "\t\t*lenp = 0;\n"
+        "\t\treturn ret;\n"
+        "\t}\n"
+        "\n"
+        "\ti = 0;\n"
+        "\twhile (i < NSS_FREQ_MAX_SCALE) {\n"
+        "\t\tif (nss_runtime_samples.freq_scale[i].frequency == nss_cmd_buf.current_freq) {\n"
+        "\t\t\tbreak;\n"
+        "\t\t}\n"
+        "\t\ti++;\n"
+        "\t}\n"
+        "\tif (i == NSS_FREQ_MAX_SCALE) {\n"
+        "\t\tprintk(\"Frequency not found. Please check Frequency Table\\n\");\n"
+        "\t\tnss_cmd_buf.current_freq = nss_runtime_samples.freq_scale[nss_runtime_samples.freq_scale_index].frequency;\n"
+        "\t\treturn ret;\n"
+        "\t}\n"
+        "\n"
+        "\tnss_cmd_buf.auto_scale = 0;\n"
+        "\tnss_runtime_samples.freq_scale_ready = 0;\n"
+        "\tnss_runtime_samples.freq_scale_index = i;\n"
+        "\tnss_runtime_samples.initialized = 1;\n"
+        "\n"
+        "\tnss_work = (nss_work_t *)kmalloc(sizeof(nss_work_t), GFP_ATOMIC);\n"
+        "\tif (!nss_work) {\n"
+        "\t\tnss_info(\"NSS Freq WQ kmalloc fail\");\n"
+        "\t\treturn ret;\n"
+        "\t}\n"
+        "\tINIT_WORK((struct work_struct *)nss_work, nss_hal_wq_function);\n"
+        "\tnss_work->frequency = nss_cmd_buf.current_freq;\n"
+        "\tnss_work->stats_enable = 1;\n"
+        "\n"
+        "\t/*\n"
+        "\t * Ensure we start with a fresh set of samples later\n"
+        "\t */\n"
+        "\tnss_reset_frequency_stats_samples();\n"
+        "\n"
+        "\tqueue_work(nss_wq, (struct work_struct *)nss_work);\n"
+        "\n"
+        "\treturn ret;\n"
+        "}\n"
+        "\n"
+        "/*\n"
+        " * nss_auto_scale_handler()\n"
+        " *\tEnables or Disable Auto Scaling\n"
+        " */\n"
+        "static int nss_auto_scale_handler(compat_const struct ctl_table *ctl, int write, void __user *buffer, size_t *lenp, loff_t *ppos)\n"
+        "{\n"
+        "\tint ret;\n"
+        "\n"
+        "\tret = proc_dointvec(ctl, write, buffer, lenp, ppos);\n"
+        "\n"
+        "\tif (!*lenp || (*ppos && !write)) {\n"
+        "\t\treturn ret;\n"
+        "\t}\n"
+        "\n"
+        "\tif (nss_cmd_buf.auto_scale != 1) {\n"
+        "\t\t/*\n"
+        "\t\t * The instruction counts stay on, since the CPU load is computed\n"
+        "\t\t * from them; initialized stops them from turning scaling back on.\n"
+        "\t\t */\n"
+        "\t\tnss_runtime_samples.initialized = 1;\n"
+        "\t\treturn ret;\n"
+        "\t}\n"
+        "\n"
+        "\tnss_runtime_samples.freq_scale_index = 1;\n"
+        "\tnss_runtime_samples.sample_count = 0;\n"
+        "\tnss_runtime_samples.initialized = 0;\n"
+        "\tnss_cmd_buf.current_freq = nss_runtime_samples.freq_scale[nss_runtime_samples.freq_scale_index].frequency;\n"
+        "\n"
+        "\tnss_work = (nss_work_t *)kmalloc(sizeof(nss_work_t), GFP_ATOMIC);\n"
+        "\tif (!nss_work) {\n"
+        "\t\tnss_info(\"NSS Freq WQ kmalloc fail\");\n"
+        "\t\treturn ret;\n"
+        "\t}\n"
+        "\tINIT_WORK((struct work_struct *)nss_work, nss_hal_wq_function);\n"
+        "\tnss_work->frequency = nss_cmd_buf.current_freq;\n"
+        "\tnss_work->stats_enable = 1;\n"
+        "\tqueue_work(nss_wq, (struct work_struct *)nss_work);\n"
+        "\n"
+        "\tnss_cmd_buf.auto_scale = 0;\n"
+        "\tnss_runtime_samples.freq_scale_ready = 1;\n"
+        "\n"
+        "\treturn ret;\n"
+        "}\n"
+        "\n"
+        "/*\n"
+        " * nss_get_freq_table_handler()\n"
+        " *\tDisplay Support Freq and Ex how to Change.\n"
+        " */\n"
+    )
+    table_stub = (
+        "\t\t.maxlen\t\t\t= sizeof(int),\n"
+        "\t\t.mode\t\t\t= 0644,\n"
+        "\t\t.proc_handler\t= &nss_get_average_inst_handler,\n"
+        "\t}\n"
+        "};\n"
+        "#endif\n"
+    )
+    with tempfile.TemporaryDirectory(prefix="nss-0226-test-") as tmp:
+        tree = Path(tmp)
+        pre_table = "\n" * 217 + nss_init_stub
+        pad_lines = 593 - len(pre_table.splitlines())
+        assert pad_lines > 0
+        (tree / "nss_init.c").write_text(pre_table + "\n" * pad_lines + table_stub)
+        res = subprocess.run(["patch", "-p1", "--fuzz=0", "-i", str(p226)], cwd=tree, text=True, capture_output=True)
+        assert res.returncode == 0, (res.stdout, res.stderr)
+        patched_all = (tree / "nss_init.c").read_text()
+        assert '.procname\t\t= "stats_enable",' in patched_all
+        # Extract the three handler functions for real C execution under ASan/UBSan.
+        fn_start = patched_all.index("static int nss_freq_stats_enable;")
+        fn_end = patched_all.index("/*\n * nss_get_freq_table_handler()")
+        fns_c = patched_all[fn_start:fn_end]
+
+        csrc = tree / "test.c"
+        cexe = tree / "test"
+        csrc.write_text(
+            r'''
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <sys/types.h>
+#define compat_const const
+#define __user
+#define GFP_ATOMIC 0
+#define NSS_FREQ_MAX_SCALE 3
+#define BUG_ON(x) assert(!(x))
+#define printk(...) ((void)0)
+#define nss_info(...) ((void)0)
+struct work_struct { void (*fn)(struct work_struct *); };
+typedef struct { struct work_struct w; uint32_t frequency; uint32_t stats_enable; } nss_work_t;
+struct ctl_table { void *data; };
+struct scale_info { uint32_t frequency; };
+struct {
+    struct scale_info freq_scale[NSS_FREQ_MAX_SCALE];
+    uint32_t freq_scale_index, freq_scale_ready, initialized, sample_count;
+} nss_runtime_samples = {
+    .freq_scale = { {110000000}, {800000000}, {1000000000} },
+    .freq_scale_index = 1,
+};
+struct { uint32_t current_freq; int32_t auto_scale; } nss_cmd_buf = { .current_freq = 800000000, .auto_scale = 1 };
+static int fake_wq_obj;
+static void *nss_wq = &fake_wq_obj;
+static nss_work_t *nss_work;
+static int reset_calls, queued_calls, fail_alloc;
+static uint32_t last_freq, last_stats;
+static void nss_hal_wq_function(struct work_struct *w) { (void)w; }
+static void INIT_WORK(struct work_struct *w, void (*fn)(struct work_struct *)) { w->fn = fn; }
+static void *kmalloc(size_t sz, int gfp) { (void)gfp; return fail_alloc ? NULL : calloc(1, sz); }
+static void nss_reset_frequency_stats_samples(void) { reset_calls++; }
+static void queue_work(void *wq, struct work_struct *w) {
+    assert(wq == nss_wq);
+    nss_work_t *nw = (nss_work_t *)w;
+    queued_calls++;
+    last_freq = nw->frequency;
+    last_stats = nw->stats_enable;
+    free(nw);
+}
+static int proc_dointvec(const struct ctl_table *ctl, int write, void *buf, size_t *lenp, loff_t *ppos) {
+    if (write) { *(int *)ctl->data = *(int *)buf; *ppos += (loff_t)*lenp; }
+    else { *(int *)buf = *(int *)ctl->data; *ppos += (loff_t)*lenp; }
+    return 0;
+}
+'''
+            + fns_c
+            + r'''
+int main(void) {
+    struct ctl_table ctl_freq = { .data = &nss_cmd_buf.current_freq };
+    struct ctl_table ctl_auto = { .data = &nss_cmd_buf.auto_scale };
+    struct ctl_table ctl_stats = { .data = &nss_freq_stats_enable };
+    size_t len; loff_t pos; int val;
+
+    /* 1. Default stats_enable=0: locking 1 GHz via current_freq sends stats_enable=0. */
+    val = 1000000000; len = sizeof(val); pos = 0;
+    assert(nss_current_freq_handler(&ctl_freq, 1, &val, &len, &pos) == 0);
+    assert(nss_cmd_buf.auto_scale == 0 && nss_runtime_samples.initialized == 1);
+    assert(queued_calls == 1 && last_freq == 1000000000 && last_stats == 0 && reset_calls == 1);
+
+    /* 2. Turning stats_enable=1 on demand sends stats_enable=1 while keeping auto_scale=0. */
+    val = 5; len = sizeof(val); pos = 0;
+    assert(nss_stats_enable_handler(&ctl_stats, 1, &val, &len, &pos) == 0);
+    assert(nss_freq_stats_enable == 1 && nss_cmd_buf.auto_scale == 0);
+    assert(queued_calls == 2 && last_freq == 1000000000 && last_stats == 1);
+
+    /* 3. Turning stats_enable=0 stops 1 kHz stats again. */
+    val = 0; len = sizeof(val); pos = 0;
+    assert(nss_stats_enable_handler(&ctl_stats, 1, &val, &len, &pos) == 0);
+    assert(nss_freq_stats_enable == 0 && queued_calls == 3 && last_stats == 0);
+
+    /* 4. Allocation failure rolls back nss_freq_stats_enable cleanly. */
+    fail_alloc = 1; val = 1; len = sizeof(val); pos = 0;
+    assert(nss_stats_enable_handler(&ctl_stats, 1, &val, &len, &pos) == -ENOMEM);
+    assert(nss_freq_stats_enable == 0 && queued_calls == 3);
+    fail_alloc = 0;
+
+    /* 5. Re-enabling auto_scale=1 sends stats_enable=1; stats_enable write while auto_scale==1 is a no-op on FW. */
+    val = 1; len = sizeof(val); pos = 0;
+    assert(nss_auto_scale_handler(&ctl_auto, 1, &val, &len, &pos) == 0);
+    assert(queued_calls == 4 && last_stats == 1 && nss_runtime_samples.initialized == 0);
+    nss_cmd_buf.auto_scale = 1;
+    val = 0; len = sizeof(val); pos = 0;
+    assert(nss_stats_enable_handler(&ctl_stats, 1, &val, &len, &pos) == 0);
+    assert(queued_calls == 4);
+
+    /* 6. Disabling auto_scale=0 sends stats_enable=0 and marks initialized=1. */
+    val = 0; len = sizeof(val); pos = 0;
+    assert(nss_auto_scale_handler(&ctl_auto, 1, &val, &len, &pos) == 0);
+    assert(queued_calls == 5 && last_stats == 0 && nss_runtime_samples.initialized == 1 && reset_calls == 2);
+    return 0;
+}
+'''
+        )
+        subprocess.run(["cc", "-std=gnu11", "-Wall", "-Werror", "-fsanitize=address,undefined", str(csrc), "-o", str(cexe)], check=True)
+        subprocess.run([str(cexe)], check=True)
+
+    # 2. qca-nss-ecm 0083: relax STATS_SYNC_PERIOD to 3000 ms for IPv4 & IPv6 while preserving 0004 & 0046.
+    p83 = ROOT / "package/kernel/qca-nss-ecm/patches/0083-ecm-relax-nss-stats-sync-period.patch"
+    p04 = ROOT / "package/kernel/qca-nss-ecm/patches/0004-qca-nss-ecm-resolve-the-cpu-high-load-regarding-ecm.patch"
+    assert p83.exists() and p04.exists()
+    assert "msleep_interruptible(" in p04.read_text()
+    with tempfile.TemporaryDirectory(prefix="ecm-0083-test-") as tmp:
+        tree = Path(tmp)
+        fnss = tree / "frontends/nss"
+        fnss.mkdir(parents=True)
+        (fnss / "ecm_nss_ipv4.c").write_text(
+            "\n" * 92
+            + '\n#include "ecm_nss_ipv4_diag.inc"\n\n'
+            + "#define ECM_NSS_IPV4_STATS_SYNC_PERIOD msecs_to_jiffies(1000)\n"
+            + "#define ECM_NSS_IPV4_STATS_SYNC_UDELAY 4000\t/* Delay for 4 ms */\n"
+            + "#define ECM_NSS_IPV4_STATS_SYNC_TIMEOUT msecs_to_jiffies(5000)\t/* Give up on an unanswered request */\n\n"
+        )
+        (fnss / "ecm_nss_ipv6.c").write_text(
+            "\n" * 95
+            + '#include "ecm_front_end_common.h"\n#include "ecm_front_end_ipv6.h"\n#include "ecm_ipv6.h"\n\n'
+            + "#define ECM_NSS_IPV6_STATS_SYNC_PERIOD msecs_to_jiffies(1000)\n"
+            + "#define ECM_NSS_IPV6_STATS_SYNC_UDELAY 4000\t/* Delay for 4ms */\n"
+            + "#define ECM_NSS_IPV6_STATS_SYNC_TIMEOUT msecs_to_jiffies(5000)\t/* Give up on an unanswered request */\n\n"
+        )
+        res = subprocess.run(["patch", "-p1", "--fuzz=0", "-i", str(p83)], cwd=tree, text=True, capture_output=True)
+        assert res.returncode == 0, (res.stdout, res.stderr)
+        assert "ECM_NSS_IPV4_STATS_SYNC_PERIOD msecs_to_jiffies(3000)" in (fnss / "ecm_nss_ipv4.c").read_text()
+        assert "ECM_NSS_IPV6_STATS_SYNC_PERIOD msecs_to_jiffies(3000)" in (fnss / "ecm_nss_ipv6.c").read_text()
+    print("PASS qca-nss-drv 0226 (on-demand stats_enable under ASan/UBSan) & qca-nss-ecm 0083 (3000ms sync period + 0004 preserved)")
 
 
 if __name__ == "__main__":
@@ -2371,3 +2825,4 @@ if __name__ == "__main__":
     test_sysupgrade_deadlock_and_dsa_tagging_fixes()
     test_ax3000_latency_opt_and_fastlane()
     test_ax3000_lan_rtt_optimizations()
+    test_nss_freq_on_demand_and_ecm_sync_period()

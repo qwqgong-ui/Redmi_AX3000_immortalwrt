@@ -1,0 +1,27 @@
+Subject: [PATCH] ath11k: skip rxdma2host IRQ on AHB when NSS offload is enabled
+
+199-003-ath11k-add-nss-support.patch guards tx, rx, rx_err, rx_wbm_rel,
+and host2rxdma interrupts with !nss_offload in ath11k_ahb_config_ext_irq(),
+and ath11k_dp_service_srng() skips both rxdma2host and host2rxdma when
+nss_offload is true (matching ath11k_pcic_ext_irq_config(), which only
+enables reo_status and rx_mon_status under NSS offload).
+
+However, ath11k_ahb_config_ext_irq() omitted the !nss_offload check on
+rxdma2host, leaving rxdma2host-destination-ring-mac1 (IRQ 59 on IPQ5018)
+and its threaded napi/ath11k_ahb0:0-0 kthread active even though every
+poll returns work_done == 0.
+
+Guard rxdma2host with !nss_offload in ath11k_ahb_config_ext_irq() to
+eliminate the no-op IRQ storm and reclaim the unused NAPI kthread stack.
+
+--- a/drivers/net/wireless/ath/ath11k/ahb.c
++++ b/drivers/net/wireless/ath/ath11k/ahb.c
+@@ -624,7 +624,7 @@ static int ath11k_ahb_config_ext_irq(str
+ 				irq_grp->irqs[num_irq++] = reo2host_status;
+ 
+ 			if (j < ab->hw_params.max_radios) {
+-				if (ab->hw_params.ring_mask->rxdma2host[i] & BIT(j)) {
++				if (!nss_offload && ab->hw_params.ring_mask->rxdma2host[i] & BIT(j)) {
+ 					irq_grp->irqs[num_irq++] =
+ 						rxdma2host_destination_ring_mac1 -
+ 						ath11k_hw_get_mac_from_pdev_id(hw, j);

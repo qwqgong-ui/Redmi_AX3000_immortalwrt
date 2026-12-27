@@ -1,0 +1,141 @@
+Subject: [PATCH] nss_freq: stop 1 kHz firmware stats when clock is locked unless enabled on demand
+
+Patch 0118 keeps firmware instruction-count sampling (stats_enable=1)
+permanently active even after userspace locks the NSS clock via
+dev.nss.clock.current_freq or turns dev.nss.clock.auto_scale off. On
+IPQ5018 this forces the NSS firmware to send a COREFREQ_METADATA_TYPE_TX_CORE_STATS
+message every millisecond (1,000 Hz) into nss_queue0 forever, generating
+~86.4M host interrupts per day on an idle router purely to populate the
+debugfs cpu_load_ubi file.
+
+Add a default-off dev.nss.clock.stats_enable sysctl (0 = off when
+auto_scale is disabled, 1 = keep 1 kHz cpu_load_ubi sampling active on
+demand). When locking the frequency via current_freq or disabling
+auto_scale, propagate stats_enable from this knob while keeping
+nss_runtime_samples.initialized = 1 so stray samples never re-enable
+auto-scaling.
+
+--- a/nss_init.c
++++ b/nss_init.c
+@@ -218,6 +218,8 @@ static void nss_reset_frequency_stats_sa
+ 	nss_runtime_samples.freq_scale_rate_limit_down = 0;
+ }
+ 
++static int nss_freq_stats_enable;
++
+ /*
+  * nss_current_freq_handler()
+  *	Handle Userspace Frequency Change Requests
+@@ -268,7 +270,7 @@ static int nss_current_freq_handler(comp
+ 	}
+ 	INIT_WORK((struct work_struct *)nss_work, nss_hal_wq_function);
+ 	nss_work->frequency = nss_cmd_buf.current_freq;
+-	nss_work->stats_enable = 1;
++	nss_work->stats_enable = nss_freq_stats_enable ? 1 : 0;
+ 
+ 	/*
+ 	 * Ensure we start with a fresh set of samples later
+@@ -287,19 +289,37 @@ static int nss_current_freq_handler(comp
+ static int nss_auto_scale_handler(compat_const struct ctl_table *ctl, int write, void __user *buffer, size_t *lenp, loff_t *ppos)
+ {
+ 	int ret;
++	nss_work_t *work;
++
++	BUG_ON(!nss_wq);
+ 
+ 	ret = proc_dointvec(ctl, write, buffer, lenp, ppos);
+ 
+-	if (!*lenp || (*ppos && !write)) {
++	if (ret || !*lenp || (*ppos && !write)) {
+ 		return ret;
+ 	}
+ 
+ 	if (nss_cmd_buf.auto_scale != 1) {
+ 		/*
+-		 * The instruction counts stay on, since the CPU load is computed
+-		 * from them; initialized stops them from turning scaling back on.
++		 * Stop 1 kHz firmware stats unless on-demand cpu_load_ubi sampling
++		 * was explicitly requested; initialized stops stray samples from
++		 * turning scaling back on.
+ 		 */
++		nss_cmd_buf.auto_scale = 0;
++		nss_runtime_samples.freq_scale_ready = 0;
+ 		nss_runtime_samples.initialized = 1;
++		nss_cmd_buf.current_freq = nss_runtime_samples.freq_scale[nss_runtime_samples.freq_scale_index].frequency;
++		work = (nss_work_t *)kmalloc(sizeof(nss_work_t), GFP_ATOMIC);
++		if (!work) {
++			nss_info("NSS Freq WQ kmalloc fail");
++			return -ENOMEM;
++		}
++		INIT_WORK((struct work_struct *)work, nss_hal_wq_function);
++		work->frequency = nss_cmd_buf.current_freq;
++		work->stats_enable = nss_freq_stats_enable ? 1 : 0;
++		nss_reset_frequency_stats_samples();
++		queue_work(nss_wq, (struct work_struct *)work);
++
+ 		return ret;
+ 	}
+ 
+@@ -327,6 +347,48 @@ static int nss_auto_scale_handler(compat
+ }
+ 
+ /*
++ * nss_stats_enable_handler()
++ *	Enable or disable 1 kHz firmware CPU load sampling while clock is locked.
++ */
++static int nss_stats_enable_handler(compat_const struct ctl_table *ctl, int write, void __user *buffer, size_t *lenp, loff_t *ppos)
++{
++	int prev = nss_freq_stats_enable;
++	int ret;
++	nss_work_t *work;
++
++	BUG_ON(!nss_wq);
++
++	ret = proc_dointvec(ctl, write, buffer, lenp, ppos);
++	if (ret || !write) {
++		return ret;
++	}
++
++	nss_freq_stats_enable = nss_freq_stats_enable ? 1 : 0;
++
++	/*
++	 * Auto-scaling relies on firmware samples; keep them enabled while active.
++	 */
++	if (nss_cmd_buf.auto_scale == 1) {
++		return 0;
++	}
++
++	nss_runtime_samples.initialized = 1;
++	work = (nss_work_t *)kmalloc(sizeof(nss_work_t), GFP_ATOMIC);
++	if (!work) {
++		nss_freq_stats_enable = prev;
++		nss_info("NSS Freq WQ kmalloc fail");
++		return -ENOMEM;
++	}
++
++	INIT_WORK((struct work_struct *)work, nss_hal_wq_function);
++	work->frequency = nss_runtime_samples.freq_scale[nss_runtime_samples.freq_scale_index].frequency;
++	work->stats_enable = nss_freq_stats_enable;
++	queue_work(nss_wq, (struct work_struct *)work);
++
++	return 0;
++}
++
++/*
+  * nss_get_freq_table_handler()
+  *	Display Support Freq and Ex how to Change.
+  */
+@@ -594,6 +656,13 @@ static struct ctl_table nss_freq_table[]
+ 		.maxlen			= sizeof(int),
+ 		.mode			= 0644,
+ 		.proc_handler	= &nss_get_average_inst_handler,
++	},
++	{
++		.procname		= "stats_enable",
++		.data			= &nss_freq_stats_enable,
++		.maxlen			= sizeof(int),
++		.mode			= 0644,
++		.proc_handler	= &nss_stats_enable_handler,
+ 	}
+ };
+ #endif

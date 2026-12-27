@@ -1,0 +1,34 @@
+Subject: [PATCH] frontends/nss: relax periodic CONN_STATS_SYNC_MANY interval to 3000 ms
+
+ECM polls NSS firmware for IPv4 and IPv6 accelerated connection stats
+every 1,000 ms, waking kworkers and generating NSS->host interrupts on
+both families even when connections are long-lived or idle.
+
+Relax ECM_NSS_IPV4_STATS_SYNC_PERIOD and ECM_NSS_IPV6_STATS_SYNC_PERIOD
+from 1000 ms to 3000 ms. This cuts periodic stats-sync RPC wakeups by 3x
+while staying strictly below the 5000 ms reply timeout (0046) and keeping
+a 10x safety margin against the shortest 30 s UDP conntrack timeout.
+Interruptible sleeps from 0004 remain untouched.
+
+--- a/frontends/nss/ecm_nss_ipv4.c
++++ b/frontends/nss/ecm_nss_ipv4.c
+@@ -93,7 +93,7 @@
+ 
+ #include "ecm_nss_ipv4_diag.inc"
+ 
+-#define ECM_NSS_IPV4_STATS_SYNC_PERIOD msecs_to_jiffies(1000)
++#define ECM_NSS_IPV4_STATS_SYNC_PERIOD msecs_to_jiffies(3000)
+ #define ECM_NSS_IPV4_STATS_SYNC_UDELAY 4000	/* Delay for 4 ms */
+ #define ECM_NSS_IPV4_STATS_SYNC_TIMEOUT msecs_to_jiffies(5000)	/* Give up on an unanswered request */
+ 
+--- a/frontends/nss/ecm_nss_ipv6.c
++++ b/frontends/nss/ecm_nss_ipv6.c
+@@ -96,7 +96,7 @@
+ #include "ecm_front_end_ipv6.h"
+ #include "ecm_ipv6.h"
+ 
+-#define ECM_NSS_IPV6_STATS_SYNC_PERIOD msecs_to_jiffies(1000)
++#define ECM_NSS_IPV6_STATS_SYNC_PERIOD msecs_to_jiffies(3000)
+ #define ECM_NSS_IPV6_STATS_SYNC_UDELAY 4000	/* Delay for 4ms */
+ #define ECM_NSS_IPV6_STATS_SYNC_TIMEOUT msecs_to_jiffies(5000)	/* Give up on an unanswered request */
+ 

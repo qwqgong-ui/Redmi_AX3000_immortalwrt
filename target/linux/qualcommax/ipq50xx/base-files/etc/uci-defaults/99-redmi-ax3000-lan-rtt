@@ -2,14 +2,26 @@
 
 [ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || exit 0
 
-cat <<'EOF' > /etc/nftables-ax3000-lan-fast.nft
-oifname "br-lan" meta priority none meta l4proto { icmp, icmpv6 } meta priority set 0:6 comment "!ax3000: LAN ICMP fast-queue"
-oifname "br-lan" meta priority none udp sport 53 meta priority set 0:6 comment "!ax3000: LAN DNS fast-queue"
-oifname "br-lan" meta priority none tcp sport { 22, 53 } meta priority set 0:6 comment "!ax3000: LAN SSH/DNS fast-queue"
-oifname "br-lan" meta priority none tcp flags & (syn | rst) != 0 meta priority set 0:6 comment "!ax3000: LAN TCP handshake fast-queue"
-oifname "br-lan" meta priority none ip dscp { cs2, af21, af31, af41, cs4, cs5, ef, cs6 } meta priority set 0:6 comment "!ax3000: LAN QoS fast-queue"
-oifname "br-lan" meta priority none ip6 dscp { cs2, af21, af31, af41, cs4, cs5, ef, cs6 } meta priority set 0:6 comment "!ax3000: LAN QoS6 fast-queue"
+cat <<'EOF' > /etc/nftables-ax3000-lan-fast-chain.nft
+chain ax3000_lan_fast {
+	meta l4proto { icmp, icmpv6 } meta priority set 0:6 return comment "!ax3000: LAN ICMP fast-queue"
+	udp sport 53 meta priority set 0:6 return comment "!ax3000: LAN DNS fast-queue"
+	tcp sport { 22, 53 } meta priority set 0:6 return comment "!ax3000: LAN SSH/DNS fast-queue"
+	tcp flags & (syn | rst) != 0 meta priority set 0:6 return comment "!ax3000: LAN TCP handshake fast-queue"
+	ip dscp { cs2, af21, af31, af41, cs4, cs5, ef, cs6 } meta priority set 0:6 return comment "!ax3000: LAN QoS fast-queue"
+	ip6 dscp { cs2, af21, af31, af41, cs4, cs5, ef, cs6 } meta priority set 0:6 return comment "!ax3000: LAN QoS6 fast-queue"
+}
 EOF
+
+cat <<'EOF' > /etc/nftables-ax3000-lan-fast.nft
+oifname "br-lan" meta priority none jump ax3000_lan_fast comment "!ax3000: LAN fast-queue dispatch"
+EOF
+
+uci -q set firewall.ax3000_lan_fast_chain='include'
+uci -q set firewall.ax3000_lan_fast_chain.type='nftables'
+uci -q set firewall.ax3000_lan_fast_chain.position='table-prepend'
+uci -q set firewall.ax3000_lan_fast_chain.path='/etc/nftables-ax3000-lan-fast-chain.nft'
+uci -q set firewall.ax3000_lan_fast_chain.enabled='1'
 
 uci -q set firewall.ax3000_lan_fast='include'
 uci -q set firewall.ax3000_lan_fast.type='nftables'

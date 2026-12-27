@@ -1,0 +1,19 @@
+#!/bin/sh /etc/rc.common
+
+START=12
+
+start() {
+	local min_ttl=/sys/kernel/mm/lru_gen/min_ttl_ms
+
+	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || return 0
+	[ -w "$min_ttl" ] || return 0
+	printf '%s\n' 1000 > "$min_ttl"
+}
+
+stop() {
+	local min_ttl=/sys/kernel/mm/lru_gen/min_ttl_ms
+
+	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "redmi,ax3000" ] || return 0
+	[ -w "$min_ttl" ] || return 0
+	printf '%s\n' 0 > "$min_ttl"
+}
