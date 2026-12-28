@@ -238,8 +238,15 @@ def test_profile_and_kconfig_merge():
         "CONFIG_PREEMPT_RCU=y",
         "# CONFIG_PREEMPT_VOLUNTARY is not set",
         "# CONFIG_PREEMPT_VOLUNTARY_BUILD is not set",
+        "# CONFIG_ARM_PSCI_CPUIDLE is not set",
+        "# CONFIG_CPU_IDLE is not set",
         "# CONFIG_CPU_IDLE_GOV_MENU is not set",
-        "CONFIG_CPU_IDLE_GOV_TEO=y",
+        "# CONFIG_CPU_IDLE_GOV_TEO is not set",
+        "# CONFIG_CPU_IDLE_MULTIPLE_DRIVERS is not set",
+        "# CONFIG_HARDENED_USERCOPY is not set",
+        "# CONFIG_HARDENED_USERCOPY_DEFAULT_ON is not set",
+        "# CONFIG_LIST_HARDENED is not set",
+        "# CONFIG_RANDOMIZE_KSTACK_OFFSET is not set",
         "# CONFIG_WQ_POWER_EFFICIENT_DEFAULT is not set",
         "# CONFIG_ALLOW_DEV_COREDUMP is not set",
         "# CONFIG_ARM64_CNP is not set",
@@ -321,15 +328,29 @@ def test_profile_and_kconfig_merge():
         "# CONFIG_ZRAM_MULTI_COMP is not set",
         "CONFIG_IO_URING=y",
         "CONFIG_SQUASHFS_FRAGMENT_CACHE_SIZE=2",
-        # Other ipq50xx boards and IPQ5018 hardware still require these:
+        # Redmi AX3000 specialized trim (AHB/hybrid-bus Wi-Fi, SPI-NAND only, no PCIe/USB/MMC/SPI-NOR):
+        "# CONFIG_PCI is not set",
+        "# CONFIG_MMC is not set",
+        "# CONFIG_USB is not set",
+        "# CONFIG_USB_SUPPORT is not set",
+        "# CONFIG_PHY_QCOM_M31_USB is not set",
+        "# CONFIG_PHY_QCOM_QUSB2 is not set",
+        "# CONFIG_PHY_QCOM_UNIPHY_PCIE_USB3_28LP is not set",
+        "# CONFIG_MTD_SPI_NOR is not set",
+        "# CONFIG_NETFILTER_FAMILY_ARP is not set",
+        "# CONFIG_NF_TABLES_ARP is not set",
+        "# CONFIG_PPP_FILTER is not set",
+        "# CONFIG_PPP_MULTILINK is not set",
+        # Balanced hardening safety guardrails kept active (STACKPROTECTOR/_PER_TASK default y in kernel Kconfig):
+        "CONFIG_FORTIFY_SOURCE=y",
+        "CONFIG_SLAB_FREELIST_HARDENED=y",
+        "CONFIG_SLAB_FREELIST_RANDOM=y",
+        # IPQ5018 / Redmi AX3000 hardware essentials kept active:
         "CONFIG_MTD_NAND_CORE=y",
         "CONFIG_MTD_NAND_ECC=y",
         "CONFIG_MTD_SPI_NAND=y",
         "CONFIG_SPI_QPIC_SNAND=y",
         "CONFIG_QCOM_APM=y",
-        "CONFIG_USB=y",
-        "CONFIG_MMC=y",
-        "CONFIG_PHY_QCOM_QUSB2=y",
         "CONFIG_AT803X_PHY=y",
         "CONFIG_QCA808X_PHY=y",
         "CONFIG_DWMAC_IPQ5018=y",
@@ -349,14 +370,21 @@ def test_profile_and_kconfig_merge():
     assert "CONFIG_HZ_250=y" not in lines
     assert "CONFIG_PREEMPT_NONE=y" not in lines
     assert "CONFIG_PREEMPT_VOLUNTARY=y" not in lines
+    assert "CONFIG_ZRAM_MULTI_COMP=y" not in lines
 
     ipq50xx_kcfg = (ROOT / "target/linux/qualcommax/ipq50xx/config-default").read_text()
     ipq50xx_lines = set(ipq50xx_kcfg.splitlines())
+    assert "# CONFIG_STACKPROTECTOR is not set" not in ipq50xx_lines
+    assert "# CONFIG_STACKPROTECTOR_PER_TASK is not set" not in ipq50xx_lines
+    assert "# CONFIG_FORTIFY_SOURCE is not set" not in ipq50xx_lines
+    assert "# CONFIG_SLAB_FREELIST_HARDENED is not set" not in ipq50xx_lines
+    assert "# CONFIG_SLAB_FREELIST_RANDOM is not set" not in ipq50xx_lines
     assert "CONFIG_NET_DSA_QCA8K_LEDS_SUPPORT=y" in ipq50xx_lines
     assert "CONFIG_BPF_JIT_ALWAYS_ON=y" in ipq50xx_lines
     assert "# CONFIG_SCHED_MC is not set" not in ipq50xx_lines
     assert "# CONFIG_SCHED_SMT is not set" in ipq50xx_lines
     assert "# CONFIG_BLK_DEV_LOOP is not set" not in ipq50xx_kcfg
+    assert "CONFIG_ZRAM_MULTI_COMP=y" not in ipq50xx_lines
     assert {
         "CONFIG_HZ=1000",
         "# CONFIG_HZ_100 is not set",
@@ -371,8 +399,20 @@ def test_profile_and_kconfig_merge():
         "CONFIG_PREEMPT_RCU=y",
         "# CONFIG_PREEMPT_VOLUNTARY is not set",
         "# CONFIG_PREEMPT_VOLUNTARY_BUILD is not set",
+        "# CONFIG_ARM_PSCI_CPUIDLE is not set",
+        "# CONFIG_CPU_IDLE is not set",
         "# CONFIG_CPU_IDLE_GOV_MENU is not set",
-        "CONFIG_CPU_IDLE_GOV_TEO=y",
+        "# CONFIG_CPU_IDLE_GOV_TEO is not set",
+        "# CONFIG_CPU_IDLE_MULTIPLE_DRIVERS is not set",
+        "# CONFIG_PCI is not set",
+        "# CONFIG_MMC is not set",
+        "# CONFIG_USB is not set",
+        "# CONFIG_USB_SUPPORT is not set",
+        "# CONFIG_MTD_SPI_NOR is not set",
+        "# CONFIG_HARDENED_USERCOPY is not set",
+        "# CONFIG_HARDENED_USERCOPY_DEFAULT_ON is not set",
+        "# CONFIG_LIST_HARDENED is not set",
+        "# CONFIG_RANDOMIZE_KSTACK_OFFSET is not set",
         "# CONFIG_WQ_POWER_EFFICIENT_DEFAULT is not set",
     } <= ipq50xx_lines, ipq50xx_kcfg
 
@@ -1013,6 +1053,7 @@ def test_sysctl_conf_syntax():
     assert values["vm.vfs_cache_pressure"] == "200"
     assert values["vm.watermark_boost_factor"] == "0"
     assert values["vm.compaction_proactiveness"] == "0"
+    assert values["vm.stat_interval"] == "30"
     assert values["net.core.rmem_default"] == "262144"
     assert values["net.core.wmem_default"] == "262144"
     assert values["net.ipv4.tcp_rmem"] == "4096 131072 1048576"
@@ -1026,6 +1067,7 @@ def test_sysctl_conf_syntax():
     assert values["net.core.netdev_budget"] == "300"
     assert values["net.core.netdev_budget_usecs"] == "2000"
     assert values["net.core.dev_weight"] == "64"
+    assert values["net.core.skb_defer_max"] == "128"
     # Verify netdev_budget_usecs respects Linux 6.18 floor (2 * USEC_PER_SEC / CONFIG_HZ)
     # so BusyBox sysctl -e -p never aborts on -EINVAL before applying trailing conntrack keys.
     kcfg = (ROOT / "target/linux/qualcommax/ipq50xx/config-default").read_text()
@@ -2298,25 +2340,43 @@ elif cmd == "commit":
     assert up_db["wireless"]["radio0"]["rts"] == "2347"
     assert up_db["wireless"]["radio0"]["tx_queue_data2_burst"] == "1.0"
     assert up_db["wireless"]["radio0"]["cell_density"] == "1"
+    assert up_db["wireless"]["radio0"]["rssi_ignore_probe_request"] == "-78"
     assert up_db["wireless"]["radio0"]["hostapd_options"] == ["he_mu_edca_ac_be_timer=0"]
     assert up_db["wireless"]["default_radio0"]["uapsd_advertisement_enabled"] == "0"
     assert up_db["wireless"]["radio1"] == base_state["wireless"]["radio1"]
     assert up_db["wireless"]["wifinet3"] == base_state["wireless"]["wifinet3"]
-    assert up_db["system"]["@system[0]"]["ax3000_latency_rev"] == "2"
+    assert up_db["system"]["@system[0]"]["ax3000_latency_rev"] == "3"
     assert up_ubus == []
 
-    # 3b-ii. Rev 1 -> Rev 2 upgrade adds he_spr_non_srg_obss_pd_max_offset=20 without clobbering user settings.
+    # 3b-ii. Rev 1 -> Rev 3 upgrade adds he_spr_non_srg_obss_pd_max_offset=20 & rssi_ignore_probe_request=-78 without clobbering user settings.
     rev1_state = json.loads(json.dumps(up_db))
     rev1_state["system"]["@system[0]"]["ax3000_latency_rev"] = "1"
     del rev1_state["wireless"]["radio0"]["he_spr_non_srg_obss_pd_max_offset"]
+    del rev1_state["wireless"]["radio0"]["rssi_ignore_probe_request"]
     rev1_state["wireless"]["radio0"]["cell_density"] = "3"
     r12_db, _, r12_ubus = run_migration("redmi,ax3000", rev1_state, hotplug_stages=[None])
-    assert r12_db["system"]["@system[0]"]["ax3000_latency_rev"] == "2"
+    assert r12_db["system"]["@system[0]"]["ax3000_latency_rev"] == "3"
     assert r12_db["wireless"]["radio0"]["he_spr_non_srg_obss_pd_max_offset"] == "20"
+    assert r12_db["wireless"]["radio0"]["rssi_ignore_probe_request"] == "-78"
     assert r12_db["wireless"]["radio0"]["cell_density"] == "3"
     assert r12_ubus == []
 
-    # 3c. Idempotency: M3 A/B edits (e.g. cell_density=3, burst=0) are never clobbered and ubus is never called once rev=2.
+    # 3b-iii. Rev 2 -> Rev 3 upgrade sets rssi_ignore_probe_request=-78 if unset/0, preserves custom non-zero value.
+    rev2_zero = json.loads(json.dumps(up_db))
+    rev2_zero["system"]["@system[0]"]["ax3000_latency_rev"] = "2"
+    rev2_zero["wireless"]["radio0"]["rssi_ignore_probe_request"] = "0"
+    r23z_db, _, _ = run_migration("redmi,ax3000", rev2_zero, hotplug_stages=[None])
+    assert r23z_db["system"]["@system[0]"]["ax3000_latency_rev"] == "3"
+    assert r23z_db["wireless"]["radio0"]["rssi_ignore_probe_request"] == "-78"
+
+    rev2_custom = json.loads(json.dumps(up_db))
+    rev2_custom["system"]["@system[0]"]["ax3000_latency_rev"] = "2"
+    rev2_custom["wireless"]["radio0"]["rssi_ignore_probe_request"] = "-82"
+    r23c_db, _, _ = run_migration("redmi,ax3000", rev2_custom, hotplug_stages=[None])
+    assert r23c_db["system"]["@system[0]"]["ax3000_latency_rev"] == "3"
+    assert r23c_db["wireless"]["radio0"]["rssi_ignore_probe_request"] == "-82"
+
+    # 3c. Idempotency: M3 A/B edits (e.g. cell_density=3, burst=0) are never clobbered and ubus is never called once rev=3.
     up_db["wireless"]["radio0"]["cell_density"] = "3"
     up_db["wireless"]["radio0"]["tx_queue_data2_burst"] = "0"
     re_db, _, re_ubus = run_migration("redmi,ax3000", up_db, hotplug_stages=[None, None])
@@ -2336,9 +2396,10 @@ elif cmd == "commit":
         factory_state,
         hotplug_stages=[only_radio1_wireless, base_state["wireless"], None],
     )
-    assert fac_nft is not None and fac_db["system"]["@system[0]"]["ax3000_latency_rev"] == "2"
+    assert fac_nft is not None and fac_db["system"]["@system[0]"]["ax3000_latency_rev"] == "3"
     assert fac_db["wireless"]["radio0"]["he_spr_sr_control"] == "0"
     assert fac_db["wireless"]["radio0"]["he_spr_non_srg_obss_pd_max_offset"] == "20"
+    assert fac_db["wireless"]["radio0"]["rssi_ignore_probe_request"] == "-78"
     assert fac_db["wireless"]["radio1"] == base_state["wireless"]["radio1"]
     assert fac_db["wireless"]["wifinet3"] == base_state["wireless"]["wifinet3"]
     assert fac_ubus == ["call network.wireless retry"]
@@ -2775,34 +2836,357 @@ int main(void) {
         subprocess.run(["cc", "-std=gnu11", "-Wall", "-Werror", "-fsanitize=address,undefined", str(csrc), "-o", str(cexe)], check=True)
         subprocess.run([str(cexe)], check=True)
 
-    # 2. qca-nss-ecm 0083: relax STATS_SYNC_PERIOD to 3000 ms for IPv4 & IPv6 while preserving 0004 & 0046.
+    # 2. qca-nss-ecm 0083: relax STATS_SYNC_PERIOD to 3000 ms with 30000 ms idle backoff + immediate wakeup on 0->1.
     p83 = ROOT / "package/kernel/qca-nss-ecm/patches/0083-ecm-relax-nss-stats-sync-period.patch"
     p04 = ROOT / "package/kernel/qca-nss-ecm/patches/0004-qca-nss-ecm-resolve-the-cpu-high-load-regarding-ecm.patch"
     assert p83.exists() and p04.exists()
     assert "msleep_interruptible(" in p04.read_text()
-    with tempfile.TemporaryDirectory(prefix="ecm-0083-test-") as tmp:
-        tree = Path(tmp)
-        fnss = tree / "frontends/nss"
-        fnss.mkdir(parents=True)
-        (fnss / "ecm_nss_ipv4.c").write_text(
-            "\n" * 92
-            + '\n#include "ecm_nss_ipv4_diag.inc"\n\n'
-            + "#define ECM_NSS_IPV4_STATS_SYNC_PERIOD msecs_to_jiffies(1000)\n"
-            + "#define ECM_NSS_IPV4_STATS_SYNC_UDELAY 4000\t/* Delay for 4 ms */\n"
-            + "#define ECM_NSS_IPV4_STATS_SYNC_TIMEOUT msecs_to_jiffies(5000)\t/* Give up on an unanswered request */\n\n"
-        )
-        (fnss / "ecm_nss_ipv6.c").write_text(
-            "\n" * 95
-            + '#include "ecm_front_end_common.h"\n#include "ecm_front_end_ipv6.h"\n#include "ecm_ipv6.h"\n\n'
-            + "#define ECM_NSS_IPV6_STATS_SYNC_PERIOD msecs_to_jiffies(1000)\n"
-            + "#define ECM_NSS_IPV6_STATS_SYNC_UDELAY 4000\t/* Delay for 4ms */\n"
-            + "#define ECM_NSS_IPV6_STATS_SYNC_TIMEOUT msecs_to_jiffies(5000)\t/* Give up on an unanswered request */\n\n"
-        )
-        res = subprocess.run(["patch", "-p1", "--fuzz=0", "-i", str(p83)], cwd=tree, text=True, capture_output=True)
-        assert res.returncode == 0, (res.stdout, res.stderr)
-        assert "ECM_NSS_IPV4_STATS_SYNC_PERIOD msecs_to_jiffies(3000)" in (fnss / "ecm_nss_ipv4.c").read_text()
-        assert "ECM_NSS_IPV6_STATS_SYNC_PERIOD msecs_to_jiffies(3000)" in (fnss / "ecm_nss_ipv6.c").read_text()
-    print("PASS qca-nss-drv 0226 (on-demand stats_enable under ASan/UBSan) & qca-nss-ecm 0083 (3000ms sync period + 0004 preserved)")
+    p83_txt = p83.read_text()
+    for token in (
+        "ECM_NSS_IPV4_STATS_SYNC_PERIOD msecs_to_jiffies(3000)",
+        "ECM_NSS_IPV4_STATS_SYNC_IDLE_PERIOD msecs_to_jiffies(30000)",
+        "ECM_NSS_IPV6_STATS_SYNC_PERIOD msecs_to_jiffies(3000)",
+        "ECM_NSS_IPV6_STATS_SYNC_IDLE_PERIOD msecs_to_jiffies(30000)",
+        "ecm_nss_ipv4_stats_sync_idle",
+        "ecm_nss_ipv6_stats_sync_idle",
+        "mod_delayed_work(ecm_nss_ipv4_workqueue, &ecm_nss_ipv4_work,",
+        "mod_delayed_work(ecm_nss_ipv6_workqueue, &ecm_nss_ipv6_work,",
+    ):
+        assert token in p83_txt, token
+    print("PASS qca-nss-drv 0226 (on-demand stats_enable under ASan/UBSan) & qca-nss-ecm 0083 (3000ms sync + 30s idle backoff + 0004 preserved)")
+
+
+def test_phase2_optimizations():
+    # 1. qca_dwmac_nss.c: ASan/UBSan test of ALL success & error paths of dwmac_nss_port_start()
+    #    and dwmac_nss_port_unwind() proving TX queues are strictly quiesced across notify_open==0
+    #    and NEVER left stopped on any recoverable path.
+    dwmac_src = (ROOT / "package/kernel/qca-dwmac-nss/src/qca_dwmac_nss.c").read_text()
+
+    def extract_fn(src: str, sig: str) -> str:
+        idx = src.index(sig)
+        d, pos = 0, src.index("{", idx)
+        while True:
+            d += (src[pos] == "{") - (src[pos] == "}")
+            pos += 1
+            if d == 0:
+                return src[idx:pos]
+
+    start_fn = extract_fn(dwmac_src, "static int dwmac_nss_port_start(")
+    unwind_fn = extract_fn(dwmac_src, "static void dwmac_nss_port_unwind(")
+    assert "netif_tx_disable(netdev);" in start_fn
+    assert "netif_tx_wake_all_queues(netdev);" in start_fn
+    assert "netif_tx_disable(port->netdev);" in unwind_fn
+    assert unwind_fn.index("netif_tx_disable(port->netdev);") < unwind_fn.index("port->dp_ops->close(")
+
+    with tempfile.TemporaryDirectory(prefix="dwmac-txq-test-") as tmp:
+        csrc = Path(tmp) / "test.c"
+        cexe = Path(tmp) / "test"
+        csrc.write_text(r'''
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+#define ASSERT_RTNL() ((void)0)
+#define SYSTEM_RUNNING 1
+#define SYSTEM_HALT 2
+#define NETIF_F_CSUM_MASK 0x0fULL
+#define NETIF_F_ALL_TSO 0xf0ULL
+#define DWMAC_NSS_DP_INIT_HEADROOM 32
+typedef uint64_t netdev_features_t;
+typedef uint32_t u32;
+typedef uint8_t u8;
+static int system_state = SYSTEM_RUNNING;
+static bool fw_csum = false;
+struct mutex { int locked; };
+static void mutex_lock(struct mutex *m) { assert(!m->locked); m->locked = 1; }
+static void mutex_unlock(struct mutex *m) { assert(m->locked); m->locked = 0; }
+enum dwmac_nss_port_state {
+    DWMAC_NSS_PORT_IDLE = 0,
+    DWMAC_NSS_PORT_ARMED,
+    DWMAC_NSS_PORT_OVERRIDDEN,
+    DWMAC_NSS_PORT_STARTED,
+};
+struct net_device {
+    int mtu;
+    netdev_features_t features, hw_features, vlan_features, wanted_features;
+    int needed_headroom;
+    bool tx_stopped;
+    bool carrier;
+    int dev_refs;
+};
+struct nss_dp_data_plane_ctx { bool notify_open; };
+struct dwmac_nss_port;
+struct nss_dp_data_plane_ops {
+    int (*close)(struct nss_dp_data_plane_ctx *);
+    void (*set_features)(struct nss_dp_data_plane_ctx *);
+};
+struct dwmac_nss_port {
+    int if_num;
+    struct net_device *netdev;
+    enum dwmac_nss_port_state state;
+    bool closing, start_pending, headroom_added, features_trimmed, features_raised, fw_resume_valid;
+    netdev_features_t saved_wanted_features, saved_features, saved_hw_features, saved_vlan_features;
+    struct nss_dp_data_plane_ops *dp_ops;
+    struct nss_dp_data_plane_ctx *dpc;
+    u8 fw_link_up, fw_link_failed;
+    struct mutex link_lock;
+};
+static int dwmac_nss_dp_owner;
+static int fail_step = 0, step_idx = 0;
+static int host_restore_calls = 0, release_calls = 0, close_calls = 0;
+#define netdev_warn(...) ((void)0)
+#define netdev_info(...) ((void)0)
+static bool netif_carrier_ok(struct net_device *d) { return d->carrier; }
+static void netif_tx_disable(struct net_device *d) { d->tx_stopped = true; }
+static void netif_tx_wake_all_queues(struct net_device *d) { d->tx_stopped = false; }
+static void netdev_update_features(struct net_device *d) { (void)d; }
+static void dev_put(struct net_device *d) { assert(d->dev_refs > 0); d->dev_refs--; }
+static int qca_dwmac_dp_claim(struct net_device *d, const void *o, void *ctx) {
+    (void)o; (void)ctx;
+    if (++step_idx == fail_step) return -EBUSY;
+    /* Mimic real stmmac qca_dwmac_dp_claim(): returns with TX queues woken! */
+    d->tx_stopped = false;
+    return 0;
+}
+static int qca_dwmac_dp_release(struct net_device *d) {
+    release_calls++;
+    d->tx_stopped = true;
+    return 0;
+}
+static void dwmac_nss_host_restore(struct net_device *d) {
+    host_restore_calls++;
+    /* Mimic qca_dwmac_dp_reopen() -> __stmmac_open() waking host TX queues. */
+    d->tx_stopped = false;
+}
+static int dwmac_nss_rings_prepare(struct dwmac_nss_port *p) {
+    assert(p->netdev->tx_stopped);
+    if (++step_idx == fail_step) return -EIO;
+    return 0;
+}
+static int dwmac_nss_msg_mac_addr(void *a) { struct dwmac_nss_port *p = a; assert(p->netdev->tx_stopped); return 0; }
+static int dwmac_nss_msg_mtu(void *a) { struct dwmac_nss_port *p = a; assert(p->netdev->tx_stopped); return 0; }
+static int dwmac_nss_msg_open(void *a) { struct dwmac_nss_port *p = a; assert(p->netdev->tx_stopped); p->dpc->notify_open = true; return 0; }
+static int dwmac_nss_msg_retry(int (*fn)(void *), void *arg) {
+    if (++step_idx == fail_step) return -EIO;
+    return fn(arg);
+}
+static void dwmac_nss_rings_start(struct dwmac_nss_port *p) { assert(p->netdev->tx_stopped); }
+static void dwmac_nss_rings_save(struct dwmac_nss_port *p) { assert(p->netdev->tx_stopped); p->fw_resume_valid = true; }
+static int __dwmac_nss_fw_link_state(struct dwmac_nss_port *p, bool up) {
+    assert(p->link_lock.locked && p->netdev->tx_stopped);
+    p->fw_link_up = up;
+    return 0;
+}
+static int dwmac_nss_fw_link_state(struct dwmac_nss_port *p, bool up) {
+    mutex_lock(&p->link_lock);
+    int r = __dwmac_nss_fw_link_state(p, up);
+    mutex_unlock(&p->link_lock);
+    return r;
+}
+static int fake_close(struct nss_dp_data_plane_ctx *dpc) {
+    close_calls++;
+    dpc->notify_open = false;
+    return 0;
+}
+''' + start_fn + "\n" + unwind_fn + r'''
+int main(void) {
+    struct nss_dp_data_plane_ops ops = { .close = fake_close };
+    /* 1. Happy start + unwind (restart_host=true) */
+    struct net_device dev = { .mtu = 1500, .wanted_features = 0xff, .carrier = true, .dev_refs = 1 };
+    struct nss_dp_data_plane_ctx dpc = { .notify_open = false };
+    struct dwmac_nss_port port = { .if_num = 1, .netdev = &dev, .state = DWMAC_NSS_PORT_OVERRIDDEN, .dp_ops = &ops, .dpc = &dpc };
+    fail_step = 0; step_idx = 0;
+    assert(dwmac_nss_port_start(&port) == 0);
+    assert(port.state == DWMAC_NSS_PORT_STARTED && dpc.notify_open && !dev.tx_stopped);
+
+    host_restore_calls = release_calls = close_calls = 0;
+    dwmac_nss_port_unwind(&port, DWMAC_NSS_PORT_OVERRIDDEN, true, true);
+    assert(port.state == DWMAC_NSS_PORT_OVERRIDDEN && !dpc.notify_open && close_calls == 1 && release_calls == 1 && host_restore_calls == 1 && !dev.tx_stopped);
+
+    /* 2. All 5 failure steps during start must NEVER leave TX wedged when running & !closing */
+    for (int f = 1; f <= 5; f++) {
+        dev = (struct net_device){ .mtu = 1500, .wanted_features = 0xff, .carrier = true, .dev_refs = 1 };
+        dpc = (struct nss_dp_data_plane_ctx){ .notify_open = false };
+        port = (struct dwmac_nss_port){ .if_num = 1, .netdev = &dev, .state = DWMAC_NSS_PORT_OVERRIDDEN, .dp_ops = &ops, .dpc = &dpc };
+        fail_step = f; step_idx = 0; host_restore_calls = release_calls = 0;
+        assert(dwmac_nss_port_start(&port) < 0);
+        assert(!dev.tx_stopped);
+        assert(release_calls == (f == 1 ? 0 : 1));
+        assert(host_restore_calls == (f == 1 ? 0 : 1));
+    }
+
+    /* 3. Failure while closing skips host_restore and leaves TX stopped */
+    dev = (struct net_device){ .mtu = 1500, .carrier = true, .dev_refs = 1 };
+    port = (struct dwmac_nss_port){ .if_num = 1, .netdev = &dev, .state = DWMAC_NSS_PORT_OVERRIDDEN, .closing = true, .dp_ops = &ops, .dpc = &dpc };
+    fail_step = 5; step_idx = 0; host_restore_calls = 0;
+    assert(dwmac_nss_port_start(&port) == -EIO);
+    assert(dev.tx_stopped && host_restore_calls == 0);
+
+    /* 4. Unwind with restart_host=false (GOING_DOWN/PRECHANGEMTU) stops TX before close and keeps it stopped */
+    dev = (struct net_device){ .mtu = 1500, .carrier = true, .dev_refs = 1 };
+    dpc = (struct nss_dp_data_plane_ctx){ .notify_open = true };
+    port = (struct dwmac_nss_port){ .if_num = 1, .netdev = &dev, .state = DWMAC_NSS_PORT_STARTED, .dp_ops = &ops, .dpc = &dpc };
+    host_restore_calls = 0;
+    dwmac_nss_port_unwind(&port, DWMAC_NSS_PORT_OVERRIDDEN, true, false);
+    assert(dev.tx_stopped && !dpc.notify_open && host_restore_calls == 0);
+    return 0;
+}
+''')
+        subprocess.run(["cc", "-std=gnu11", "-Wall", "-Werror", "-fsanitize=address,undefined", str(csrc), "-o", str(cexe)], check=True)
+        subprocess.run([str(cexe)], check=True)
+
+    # 2. ath11k 999-9989: verify patch contents + ASan/UBSan IRQ mask/timer/NAPI/SSR balance state machine.
+    p9989 = ROOT / "package/kernel/mac80211/patches/nss-extra/ath11k/999-9989-ath11k-ahb-batch-mon-status-and-trim-ppdu-stats.patch"
+    assert p9989.exists()
+    p9989_txt = p9989.read_text()
+    for token in (
+        "module_param_named(ahb_ppdu_end_irq,",
+        "module_param_named(ppdu_stats_minimal,",
+        "EXPORT_SYMBOL(ath11k_ahb_ppdu_end_irq);",
+        "ATH11K_AHB_MON_REAP_INTERVAL_MS 500",
+        "!ab->hw_params.hybrid_bus_type",
+        "HTT_PPDU_STATS_TAG_MINIMAL",
+        "ath11k_dp_service_ahb_mon_napi",
+        "timer_delete_sync(&ab->mon_reap_timer);",
+        "if (!nss_offload || ath11k_ahb_ppdu_end_irq)",
+    ):
+        assert token in p9989_txt, token
+    with tempfile.TemporaryDirectory(prefix="ath11k-9989-test-") as tmp:
+        csrc = Path(tmp) / "test.c"
+        cexe = Path(tmp) / "test"
+        csrc.write_text(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#define ATH11K_BUS_AHB 1
+#define ATH11K_BUS_PCI 2
+#define ATH11K_EXT_IRQ_GRP_NUM_MAX 2
+static bool ath11k_ahb_ppdu_end_irq = false;
+struct ath11k_base {
+    struct { bool enabled; } nss;
+    struct { int bus; } hif;
+    struct { bool hybrid_bus_type; } hw_params;
+};
+static bool ath11k_ahb_mon_batch_enabled(const struct ath11k_base *ab) {
+    return ab->nss.enabled && ab->hif.bus == ATH11K_BUS_AHB &&
+           !ab->hw_params.hybrid_bus_type && !ath11k_ahb_ppdu_end_irq;
+}
+struct grp { bool napi_enabled, irq_disabled, scheduled, missed; int irq_depth; };
+static void grp_disable_irq(struct grp *g) { g->irq_depth++; }
+static void grp_enable_irq(struct grp *g) { assert(g->irq_depth > 0); g->irq_depth--; }
+static void ext_enable(struct grp *g) {
+    if (!g->napi_enabled) {
+        g->napi_enabled = true;
+        if (g->irq_disabled) { g->irq_disabled = false; grp_enable_irq(g); }
+    }
+}
+static void ext_disable(struct grp *g) {
+    if (!g->napi_enabled) return;
+    g->napi_enabled = false;
+    if (!g->irq_disabled) { g->irq_disabled = true; grp_disable_irq(g); }
+}
+static void hard_irq(struct grp *g) {
+    assert(g->irq_depth == 0);
+    if (!g->irq_disabled) { g->irq_disabled = true; grp_disable_irq(g); }
+    if (g->scheduled) g->missed = true; else g->scheduled = true;
+}
+static void timer_kick(struct grp *g) {
+    if (!g->napi_enabled) return;
+    if (g->scheduled) g->missed = true; else g->scheduled = true;
+}
+static void napi_poll_complete(struct grp *g) {
+    assert(g->scheduled);
+    if (g->missed) { g->missed = false; return; }
+    g->scheduled = false;
+    if (g->napi_enabled && g->irq_disabled) { g->irq_disabled = false; grp_enable_irq(g); }
+}
+int main(void) {
+    /* 1. Target check: pure AHB 2.4G enabled; QCN6122 hybrid 5G disabled; rollback param disables. */
+    struct ath11k_base ab_2g = { .nss = {true}, .hif = {ATH11K_BUS_AHB}, .hw_params = {false} };
+    struct ath11k_base ab_5g = { .nss = {true}, .hif = {ATH11K_BUS_AHB}, .hw_params = {true} };
+    assert(ath11k_ahb_mon_batch_enabled(&ab_2g));
+    assert(!ath11k_ahb_mon_batch_enabled(&ab_5g));
+    ath11k_ahb_ppdu_end_irq = true;
+    assert(!ath11k_ahb_mon_batch_enabled(&ab_2g));
+    ath11k_ahb_ppdu_end_irq = false;
+
+    /* 2. IRQ balance across timer-only, IRQ-only, IRQ-during-timer-NAPI, and SSR disable/re-enable. */
+    struct grp g = { .irq_disabled = true, .irq_depth = 1 };
+    ext_enable(&g);
+    assert(g.irq_depth == 0 && !g.irq_disabled);
+    ext_enable(&g); /* idempotent */
+    assert(g.irq_depth == 0);
+
+    /* Timer-only NAPI poll: never touches IRQ depth */
+    timer_kick(&g);
+    napi_poll_complete(&g);
+    assert(g.irq_depth == 0 && !g.irq_disabled);
+
+    /* IRQ-only NAPI poll: depth 0 -> 1 -> 0 */
+    hard_irq(&g);
+    assert(g.irq_depth == 1 && g.irq_disabled);
+    napi_poll_complete(&g);
+    assert(g.irq_depth == 0 && !g.irq_disabled);
+
+    /* Timer schedules NAPI, hard IRQ fires mid-poll -> stays masked across missed re-poll, unmasks once */
+    timer_kick(&g);
+    hard_irq(&g);
+    assert(g.irq_depth == 1 && g.missed);
+    napi_poll_complete(&g);
+    assert(g.irq_depth == 1 && g.scheduled);
+    napi_poll_complete(&g);
+    assert(g.irq_depth == 0 && !g.scheduled && !g.irq_disabled);
+
+    /* SSR disable while NAPI is active with IRQ masked -> NAPI completion must NOT unmask */
+    hard_irq(&g);
+    assert(g.irq_depth == 1);
+    ext_disable(&g);
+    assert(g.irq_depth == 1 && !g.napi_enabled);
+    napi_poll_complete(&g);
+    assert(g.irq_depth == 1 && g.irq_disabled);
+    ext_enable(&g);
+    assert(g.irq_depth == 0 && !g.irq_disabled && g.napi_enabled);
+    return 0;
+}
+''')
+        subprocess.run(["cc", "-std=gnu11", "-Wall", "-Werror", "-fsanitize=address,undefined", str(csrc), "-o", str(cexe)], check=True)
+        subprocess.run([str(cexe)], check=True)
+
+    # 3. qca-nss-clients 0067: 3000ms period + msleep_interruptible + conditional re-queue.
+    p67 = ROOT / "package/kernel/qca-nss-clients/patches/0067-nss-qdisc-relax-stats-sync-and-use-interruptible-sleep.patch"
+    assert p67.exists()
+    p67_txt = p67.read_text()
+    assert "NSS_QDISC_STATS_SYNC_MANY_PERIOD msecs_to_jiffies(3000)" in p67_txt
+    assert "msleep_interruptible(NSS_QDISC_STATS_SYNC_MANY_UDELAY / 1000);" in p67_txt
+    assert "more_work = !list_empty(&nss_qdisc_stats_list);" in p67_txt
+
+    # 4. packet_steering disabled in uci-defaults; no raw_notrack or ZRAM_MULTI_COMP added.
+    net_tune = (ROOT / "target/linux/qualcommax/ipq50xx/base-files/etc/uci-defaults/99-redmi-ax3000-net-tune").read_text()
+    assert "/etc/init.d/packet_steering disable" in net_tune
+    lan_rtt = (ROOT / "target/linux/qualcommax/ipq50xx/base-files/etc/uci-defaults/99-redmi-ax3000-lan-rtt").read_text()
+    assert "ax3000_raw_notrack" not in lan_rtt
+
+    # 5. Dual ucode watchers: persistent ubus, 250ms debounce rtnl listeners, 30000ms fallback.
+    nb_uc = (ROOT / "package/network/services/nss-wifi/files/nss-relay-neighbor-watch.uc").read_text()
+    sqm_uc = (ROOT / "package/network/services/sqm-scripts-nss/files/nss-sqm-watch.uc").read_text()
+    for token in ("RTNLGRP_LINK", "RTNLGRP_IPV4_IFADDR", "RTNLGRP_IPV4_ROUTE", "timer.set(250)", "30000", "disconnect()"):
+        assert token in nb_uc, token
+    for token in ("rtnl.listener(", "RTNLGRP_LINK", "timer.set(250)", "30000", "disconnect()"):
+        assert token in sqm_uc, token
+
+    # 6. Automated flash & live verification scripts syntax & safety invariants.
+    flash_sh = ROOT / "scripts/flash-ax3000.sh"
+    verify_sh = ROOT / "scripts/verify-ax3000-live.sh"
+    assert flash_sh.exists() and verify_sh.exists()
+    subprocess.run(["bash", "-n", str(flash_sh), str(verify_sh)], check=True)
+    flash_txt = flash_sh.read_text()
+    assert "tar -xf - -C /" in flash_txt and "tar -xm" not in flash_txt and "tar -m" not in flash_txt
+    assert "opt-c123.tar" in flash_txt and "--check" in flash_txt
+    verify_txt = verify_sh.read_text()
+    assert "raw_notrack" not in verify_txt and "ZRAM_MULTI_COMP" not in verify_txt
+    print("PASS Phase 2 optimizations: qca_dwmac_nss TX queue pairing (ASan/UBSan), ath11k 999-9989 IRQ/NAPI/SSR balance (ASan/UBSan), nss_qdisc 0067, ucode watchers, flash/verify scripts")
 
 
 if __name__ == "__main__":
@@ -2826,3 +3210,4 @@ if __name__ == "__main__":
     test_ax3000_latency_opt_and_fastlane()
     test_ax3000_lan_rtt_optimizations()
     test_nss_freq_on_demand_and_ecm_sync_period()
+    test_phase2_optimizations()

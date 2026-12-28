@@ -1,34 +1,172 @@
-Subject: [PATCH] frontends/nss: relax periodic CONN_STATS_SYNC_MANY interval to 3000 ms
+Subject: [PATCH] frontends/nss: relax periodic CONN_STATS_SYNC_MANY interval to 3000 ms with 30 s idle backoff
 
 ECM polls NSS firmware for IPv4 and IPv6 accelerated connection stats
 every 1,000 ms, waking kworkers and generating NSS->host interrupts on
-both families even when connections are long-lived or idle.
+both families even when connections are long-lived or when a family has
+zero accelerated flows (e.g. IPv6 disabled or idle).
 
 Relax ECM_NSS_IPV4_STATS_SYNC_PERIOD and ECM_NSS_IPV6_STATS_SYNC_PERIOD
-from 1000 ms to 3000 ms. This cuts periodic stats-sync RPC wakeups by 3x
-while staying strictly below the 5000 ms reply timeout (0046) and keeping
-a 10x safety margin against the shortest 30 s UDP conntrack timeout.
-Interruptible sleeps from 0004 remain untouched.
+from 1000 ms to 3000 ms (staying strictly below the 5000 ms reply timeout
+from 0046 and keeping a 10x safety margin against the shortest 30 s UDP
+conntrack timeout), and back off to 30,000 ms when accelerated_count == 0.
+When the first accelerated connection completes (accel_done_time_update),
+immediately re-arm the delayed work to 3000 ms under the family spinlock
+so active flows never wait for the idle timer. Interruptible sleeps from
+0004 remain untouched.
 
 --- a/frontends/nss/ecm_nss_ipv4.c
 +++ b/frontends/nss/ecm_nss_ipv4.c
-@@ -93,7 +93,7 @@
+@@ -93,7 +93,8 @@
  
  #include "ecm_nss_ipv4_diag.inc"
  
 -#define ECM_NSS_IPV4_STATS_SYNC_PERIOD msecs_to_jiffies(1000)
 +#define ECM_NSS_IPV4_STATS_SYNC_PERIOD msecs_to_jiffies(3000)
++#define ECM_NSS_IPV4_STATS_SYNC_IDLE_PERIOD msecs_to_jiffies(30000)
  #define ECM_NSS_IPV4_STATS_SYNC_UDELAY 4000	/* Delay for 4 ms */
  #define ECM_NSS_IPV4_STATS_SYNC_TIMEOUT msecs_to_jiffies(5000)	/* Give up on an unanswered request */
  
+@@ -165,6 +166,7 @@ void ecm_nss_ipv4_multicast_stats_arm(st
+ #endif
+ static unsigned long int ecm_nss_ipv4_sync_req_jiffies;		/* When that request was sent */
+ static bool ecm_nss_ipv4_sync_req_pending;				/* A stats request is awaiting its reply */
++static bool ecm_nss_ipv4_stats_sync_idle;				/* Backed off to 30 s while 0 flows accelerated */
+ 
+ /*
+  * ecm_nss_ipv4_accel_done_time_update()
+@@ -185,6 +187,12 @@ void ecm_nss_ipv4_accel_done_time_update
+ 	spin_lock_bh(&ecm_nss_ipv4_lock);
+ 	ecm_nss_ipv4_accel_cmd_time_avg_samples += delta;
+ 	ecm_nss_ipv4_accel_cmd_time_avg_set++;
++	if (ecm_nss_ipv4_stats_sync_idle && !ecm_ipv4_terminate_pending &&
++	    ecm_nss_ipv4_workqueue) {
++		ecm_nss_ipv4_stats_sync_idle = false;
++		mod_delayed_work(ecm_nss_ipv4_workqueue, &ecm_nss_ipv4_work,
++				 ECM_NSS_IPV4_STATS_SYNC_PERIOD);
++	}
+ 	spin_unlock_bh(&ecm_nss_ipv4_lock);
+ }
+ 
+@@ -798,10 +806,18 @@ static void ecm_nss_ipv4_stats_sync_req_
+ 
+ 	spin_lock_bh(&ecm_nss_ipv4_lock);
+ 	if (ecm_nss_ipv4_accelerated_count == 0) {
++		nicsm_req->count = 0;
++		nicsm_req->index = 0;
++		if (!ecm_ipv4_terminate_pending && ecm_nss_ipv4_workqueue) {
++			ecm_nss_ipv4_stats_sync_idle = true;
++			queue_delayed_work(ecm_nss_ipv4_workqueue, &ecm_nss_ipv4_work,
++					   ECM_NSS_IPV4_STATS_SYNC_IDLE_PERIOD);
++		}
+ 		spin_unlock_bh(&ecm_nss_ipv4_lock);
+ 		DEBUG_TRACE("There is no accelerated IPv4 connection\n");
+-		goto reschedule;
++		return;
+ 	}
++	ecm_nss_ipv4_stats_sync_idle = false;
+ 	spin_unlock_bh(&ecm_nss_ipv4_lock);
+ 
+ 	msleep_interruptible(ECM_NSS_IPV4_STATS_SYNC_UDELAY / 1000);
+@@ -1097,6 +1113,8 @@ static bool ecm_nss_ipv4_sync_queue_init
+  */
+ static void ecm_nss_ipv4_sync_queue_exit(void)
+ {
++	struct workqueue_struct *wq;
++
+ 	/*
+ 	 * Unregister the conn_sync_many message callback
+ 	 * Otherwise nss will call our callback which does not exist anymore
+@@ -1106,8 +1124,14 @@ static void ecm_nss_ipv4_sync_queue_exit
+ 	/*
+ 	 * Cancel the conn sync req work and destroy workqueue
+ 	 */
++	spin_lock_bh(&ecm_nss_ipv4_lock);
++	wq = ecm_nss_ipv4_workqueue;
++	ecm_nss_ipv4_workqueue = NULL;
++	ecm_nss_ipv4_stats_sync_idle = false;
++	spin_unlock_bh(&ecm_nss_ipv4_lock);
+ 	cancel_delayed_work_sync(&ecm_nss_ipv4_work);
+-	destroy_workqueue(ecm_nss_ipv4_workqueue);
++	if (wq)
++		destroy_workqueue(wq);
+ 	kfree(ecm_nss_ipv4_sync_req_msg);
+ }
+ 
 --- a/frontends/nss/ecm_nss_ipv6.c
 +++ b/frontends/nss/ecm_nss_ipv6.c
-@@ -96,7 +96,7 @@
+@@ -96,7 +96,8 @@
  #include "ecm_front_end_ipv6.h"
  #include "ecm_ipv6.h"
  
 -#define ECM_NSS_IPV6_STATS_SYNC_PERIOD msecs_to_jiffies(1000)
 +#define ECM_NSS_IPV6_STATS_SYNC_PERIOD msecs_to_jiffies(3000)
++#define ECM_NSS_IPV6_STATS_SYNC_IDLE_PERIOD msecs_to_jiffies(30000)
  #define ECM_NSS_IPV6_STATS_SYNC_UDELAY 4000	/* Delay for 4ms */
  #define ECM_NSS_IPV6_STATS_SYNC_TIMEOUT msecs_to_jiffies(5000)	/* Give up on an unanswered request */
+ 
+@@ -153,6 +154,7 @@ void ecm_nss_ipv6_multicast_stats_arm(st
+ #endif
+ static unsigned long int ecm_nss_ipv6_sync_req_jiffies;		/* When that request was sent */
+ static bool ecm_nss_ipv6_sync_req_pending;				/* A stats request is awaiting its reply */
++static bool ecm_nss_ipv6_stats_sync_idle;				/* Backed off to 30 s while 0 flows accelerated */
+ 
+ /*
+  * NSS driver linkage
+@@ -188,6 +190,12 @@ void ecm_nss_ipv6_accel_done_time_update
+ 	spin_lock_bh(&ecm_nss_ipv6_lock);
+ 	ecm_nss_ipv6_accel_cmd_time_avg_samples += delta;
+ 	ecm_nss_ipv6_accel_cmd_time_avg_set++;
++	if (ecm_nss_ipv6_stats_sync_idle && !ecm_ipv6_terminate_pending &&
++	    ecm_nss_ipv6_workqueue) {
++		ecm_nss_ipv6_stats_sync_idle = false;
++		mod_delayed_work(ecm_nss_ipv6_workqueue, &ecm_nss_ipv6_work,
++				 ECM_NSS_IPV6_STATS_SYNC_PERIOD);
++	}
+ 	spin_unlock_bh(&ecm_nss_ipv6_lock);
+ }
+ 
+@@ -773,10 +781,18 @@ static void ecm_nss_ipv6_stats_sync_req_
+ 
+ 	spin_lock_bh(&ecm_nss_ipv6_lock);
+ 	if (ecm_nss_ipv6_accelerated_count == 0) {
++		nicsm_req->count = 0;
++		nicsm_req->index = 0;
++		if (!ecm_ipv6_terminate_pending && ecm_nss_ipv6_workqueue) {
++			ecm_nss_ipv6_stats_sync_idle = true;
++			queue_delayed_work(ecm_nss_ipv6_workqueue, &ecm_nss_ipv6_work,
++					   ECM_NSS_IPV6_STATS_SYNC_IDLE_PERIOD);
++		}
+ 		spin_unlock_bh(&ecm_nss_ipv6_lock);
+ 		DEBUG_TRACE("There is no accelerated IPv6 connection\n");
+-		goto reschedule;
++		return;
+ 	}
++	ecm_nss_ipv6_stats_sync_idle = false;
+ 	spin_unlock_bh(&ecm_nss_ipv6_lock);
+ 
+ 	msleep_interruptible(ECM_NSS_IPV6_STATS_SYNC_UDELAY / 1000);
+@@ -1073,6 +1089,8 @@ static bool ecm_nss_ipv6_sync_queue_init
+  */
+ static void ecm_nss_ipv6_sync_queue_exit(void)
+ {
++	struct workqueue_struct *wq;
++
+ 	/*
+ 	 * Unregister the conn_sync_many message callback
+ 	 * Otherwise nss will call our callback which does not exist anymore
+@@ -1082,8 +1100,14 @@ static void ecm_nss_ipv6_sync_queue_exit
+ 	/*
+ 	 * Cancel the conn sync req work and destroy workqueue
+ 	 */
++	spin_lock_bh(&ecm_nss_ipv6_lock);
++	wq = ecm_nss_ipv6_workqueue;
++	ecm_nss_ipv6_workqueue = NULL;
++	ecm_nss_ipv6_stats_sync_idle = false;
++	spin_unlock_bh(&ecm_nss_ipv6_lock);
+ 	cancel_delayed_work_sync(&ecm_nss_ipv6_work);
+-	destroy_workqueue(ecm_nss_ipv6_workqueue);
++	if (wq)
++		destroy_workqueue(wq);
+ 	kfree(ecm_nss_ipv6_sync_req_msg);
+ }
  

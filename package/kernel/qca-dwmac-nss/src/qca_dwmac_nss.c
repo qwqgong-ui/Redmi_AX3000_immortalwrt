@@ -575,6 +575,15 @@ static int dwmac_nss_port_start(struct dwmac_nss_port *port)
 		return ret;
 	}
 
+	/*
+	 * qca_dwmac_dp_claim() wakes TX queues as soon as dp_owner is installed,
+	 * while nss-drv keeps dp->notify_open == 0 until dp_ops->open() completes.
+	 * Keep TX queues quiesced until firmware open, rings, features, and
+	 * initial link state are ready so pfifo_fast cannot spin NETDEV_TX_BUSY
+	 * across the synchronous reopen window.
+	 */
+	netif_tx_disable(netdev);
+
 	if (dwmac_nss_rings_prepare(port))
 		goto err_release;
 
@@ -649,6 +658,7 @@ static int dwmac_nss_port_start(struct dwmac_nss_port *port)
 	mutex_unlock(&port->link_lock);
 
 	port->state = DWMAC_NSS_PORT_STARTED;
+	netif_tx_wake_all_queues(netdev);
 	netdev_info(netdev, "qca-dwmac-nss: phys_if %d on NSS fw data plane\n",
 		    port->if_num);
 	return 0;
@@ -708,6 +718,13 @@ static void dwmac_nss_port_unwind(struct dwmac_nss_port *port,
 {
 	if (port->state == DWMAC_NSS_PORT_STARTED &&
 	    target < DWMAC_NSS_PORT_STARTED) {
+		/*
+		 * Quiesce TX before closing the firmware interface so packets
+		 * cannot hit __nss_data_plane_buf() with notify_open == 0 and
+		 * spin NETDEV_TX_BUSY before qca_dwmac_dp_release().
+		 */
+		netif_tx_disable(port->netdev);
+
 		if (fw_alive) {
 			dwmac_nss_fw_link_state(port, false);
 			if (port->dp_ops->close(port->dpc))

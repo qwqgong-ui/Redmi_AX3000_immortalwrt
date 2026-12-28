@@ -26,9 +26,19 @@ uloop.init();
 const cursor = uci.cursor();
 let bus;
 const boot_pattern = /^S[0-9][0-9]sqm$/;
+function disconnect() {
+	bus?.disconnect();
+	bus = null;
+}
 function call(object, method) {
 	bus ??= ubus.connect(null, 2);
-	return bus ? bus.call(object, method, {}) : null;
+	let res = bus ? bus.call(object, method, {}) : null;
+	if (res == null && ubus.error() != 'Object not found') {
+		disconnect();
+		bus = ubus.connect(null, 2);
+		res = bus ? bus.call(object, method, {}) : null;
+	}
+	return res;
 }
 const watcher = create({
 	state_dir,
@@ -77,13 +87,21 @@ const watcher = create({
 });
 if (check_only) {
 	let valid = watcher.pass();
-	bus?.disconnect();
+	disconnect();
 	printf('%J\n', { valid, roots: observed_roots, planned });
 	exit(valid ? 0 : 1);
 }
-let stopping = false, stop_attempts = 0, warned = false;
+let stopping = false, stop_attempts = 0, warned = false, pending_fast = false;
 let timer;
+function schedule_soon() {
+	if (!stopping && !pending_fast) {
+		pending_fast = true;
+		timer.set(250);
+	}
+}
 timer = uloop.timer(1, () => {
+	pending_fast = false;
+	let ok = false;
 	try {
 		if (stopping) {
 			if (watcher.cleanup() || ++stop_attempts >= 30) {
@@ -93,21 +111,29 @@ timer = uloop.timer(1, () => {
 				return;
 			}
 		} else {
-			watcher.pass();
+			ok = watcher.pass() !== false;
 		}
 		warned = false;
 	} catch (e) {
+		disconnect();
 		if (!warned)
 			warn(`NSS SQM observation failed: ${e}\n`);
 		warned = true;
 	}
-	bus?.disconnect();
-	bus = null;
-	timer.set(stopping ? 200 : 5000);
+	if (stopping)
+		timer.set(200);
+	else if (!pending_fast)
+		timer.set(ok ? 30000 : 5000);
 });
+const listener = rtnl.listener(() => {
+	schedule_soon();
+}, [rtnl.const.RTM_NEWLINK, rtnl.const.RTM_DELLINK], [rtnl.const.RTNLGRP_LINK]);
+if (!listener)
+	warn('NSS SQM unable to subscribe to link events; falling back to periodic polling\n');
 const signals = [
-	uloop.signal('HUP', () => timer.set(1)),
+	uloop.signal('HUP', () => { pending_fast = true; timer.set(1); }),
 	uloop.signal('TERM', () => { stopping = true; timer.set(1); }),
 	uloop.signal('INT', () => { stopping = true; timer.set(1); }),
 ];
 uloop.run();
+disconnect();

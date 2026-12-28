@@ -43,7 +43,7 @@ if [ -z "$latency_rev" ]; then
 	[ "$sqm_changed" = 1 ] && uci -q commit sqm
 fi
 
-if [ "$latency_rev" != "2" ] && [ -f /lib/functions/ax3000-latency-defaults.sh ]; then
+if [ "$latency_rev" != "3" ] && [ -f /lib/functions/ax3000-latency-defaults.sh ]; then
 	. /lib/functions/ax3000-latency-defaults.sh
 	ax3000_apply_wireless_latency_defaults || :
 fi

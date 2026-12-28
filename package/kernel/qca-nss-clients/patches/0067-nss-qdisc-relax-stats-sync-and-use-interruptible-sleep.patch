@@ -1,0 +1,57 @@
+Subject: [PATCH] nss_qdisc: relax stats sync period to 3000 ms and use interruptible sleep
+
+nss_qdisc_stats polls firmware shaper statistics every 1,000 ms and
+performs a 5 ms uninterruptible usleep_range() in
+nss_qdisc_stats_sync_process_work(), then unconditionally re-queues
+itself with 0 delay even when the stats list is already empty (causing an
+extra wakeup and 5 ms sleep on every tick).
+
+Relax NSS_QDISC_STATS_SYNC_MANY_PERIOD from 1000 ms to 3000 ms, switch
+the pacing delay to msleep_interruptible(), and only re-queue the worker
+when another root remains pending on nss_qdisc_stats_list.
+
+--- a/nss_qdisc/nss_qdisc.h
++++ b/nss_qdisc/nss_qdisc.h
+@@ -92,7 +92,7 @@
+ #endif
+ #endif
+ 
+-#define NSS_QDISC_STATS_SYNC_MANY_PERIOD msecs_to_jiffies(1000)
++#define NSS_QDISC_STATS_SYNC_MANY_PERIOD msecs_to_jiffies(3000)
+ #define NSS_QDISC_STATS_SYNC_MANY_UDELAY 5000     /* Delay for 5 ms */
+ 
+ /*
+--- a/nss_qdisc/nss_qdisc_stats.c
++++ b/nss_qdisc/nss_qdisc_stats.c
+@@ -596,13 +596,14 @@ static void nss_qdisc_stats_sync_process
+ static void nss_qdisc_stats_sync_process_work(struct work_struct *work)
+ {
+ 	struct nss_qdisc_stats_wq *nqsw;
++	bool more_work;
+ 
+ 	/*
+ 	 * Delay the next sync request by the configured delay. This will help
+ 	 * to space the sync command requests to NSS and also ease the workload
+ 	 * on the CPU
+ 	 */
+-	usleep_range(NSS_QDISC_STATS_SYNC_MANY_UDELAY - 100, NSS_QDISC_STATS_SYNC_MANY_UDELAY);
++	msleep_interruptible(NSS_QDISC_STATS_SYNC_MANY_UDELAY / 1000);
+ 
+ 	spin_lock_bh(&nss_qdisc_stats_list_lock);
+ 	if (list_empty(&nss_qdisc_stats_list)) {
+@@ -620,12 +621,14 @@ static void nss_qdisc_stats_sync_process
+ 	spin_lock_bh(&nss_qdisc_stats_list_lock);
+ 	atomic_sub(1, &nqsw->pending_stat_work);
+ 	wake_up(&nqsw->stats_work_waitqueue);
++	more_work = !list_empty(&nss_qdisc_stats_list);
+ 	spin_unlock_bh(&nss_qdisc_stats_list_lock);
+ 
+ 	/*
+ 	 * Schedule work again for processing next stats request
+ 	 */
+-	queue_delayed_work(nss_qdisc_stats_workqueue, &nss_qdisc_stats_dwork, 0);
++	if (more_work)
++		queue_delayed_work(nss_qdisc_stats_workqueue, &nss_qdisc_stats_dwork, 0);
+ }
+ 
+ /*

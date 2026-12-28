@@ -1,0 +1,319 @@
+Subject: [PATCH] ath11k: batch AHB mon_status IRQs under NSS offload and trim default PPDU stats TLVs
+
+Under NSS Wi-Fi offload on IPQ5018 AHB (2.4 GHz), registering
+ppdu-end-interrupts-mac1 triggers a hard IRQ on every data PPDU
+(~70 IRQs/s, consuming >200 s on CPU1 over 17.7 h), preventing the
+batched rxdma2host-monitor-status-ring-mac1 IRQ from ever accumulating
+more than one PPDU.
+
+Additionally, ath11k requests all 8 HTT_PPDU_STATS_TAG_DEFAULT TLVs over
+CE1 (~3.88M IRQs across both radios), even though without debugfs
+extd_tx_stats only COMMON, USR_COMMON, and USR_RATE are consumed by
+ath11k_update_per_peer_tx_stats() (preserving 999-9970 tx bitrate).
+
+1. Add module parameters ahb_ppdu_end_irq (default 0) and
+   ppdu_stats_minimal (default 1) for zero-rebuild runtime rollback.
+2. On pure AHB radios (!hybrid_bus_type) when nss_offload &&
+   !ahb_ppdu_end_irq:
+   - Omit ppdu_end_interrupts_mac1 so only the batched monitor-status
+     ring IRQ remains registered.
+   - Raise HAL_RXDMA_MONITOR_STATUS low_threshold to num_entries - 32
+     (224 on a 256-slot ring) so hardware batches ~32 PPDUs per IRQ.
+   - Use ab->mon_reap_timer (500 ms) to call only napi_schedule() so
+     low-rate RSSI/rx-bitrate updates stay <= 0.5 s and all ring access
+     remains serialized on the NAPI thread with zero data race.
+   - Track per-group irq_disabled under irq_grp->irq_lock so timer-driven
+     and IRQ-driven NAPI polls keep enable_irq/disable_irq_nosync
+     strictly balanced across normal runtime, teardown, and SSR recovery.
+3. Under NSS offload when ppdu_stats_minimal && !extd_tx_stats, request
+   HTT_PPDU_STATS_TAG_MINIMAL (COMMON | USR_COMMON | USR_RATE).
+
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -26,6 +26,15 @@ unsigned int nss_offload;
+ module_param_named(nss_offload, nss_offload, uint, 0644);
+ MODULE_PARM_DESC(nss_offload, "Enable NSS Offload support");
+ #endif
++
++bool ath11k_ahb_ppdu_end_irq;
++EXPORT_SYMBOL(ath11k_ahb_ppdu_end_irq);
++module_param_named(ahb_ppdu_end_irq, ath11k_ahb_ppdu_end_irq, bool, 0444);
++MODULE_PARM_DESC(ahb_ppdu_end_irq, "Enable per-PPDU AHB ppdu_end IRQ under NSS offload (default 0)");
++
++bool ath11k_ppdu_stats_minimal = true;
++module_param_named(ppdu_stats_minimal, ath11k_ppdu_stats_minimal, bool, 0644);
++MODULE_PARM_DESC(ppdu_stats_minimal, "Request minimal HTT PPDU stats TLVs under NSS offload when extd_tx_stats is off (default 1)");
+ 
+ unsigned int ath11k_debug_mask;
+ EXPORT_SYMBOL(ath11k_debug_mask);
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -68,9 +68,12 @@
+ extern unsigned int ath11k_frame_mode;
+ extern bool ath11k_ftm_mode;
++extern bool ath11k_ahb_ppdu_end_irq;
++extern bool ath11k_ppdu_stats_minimal;
+ 
+ #define ATH11K_SCAN_TIMEOUT_HZ (20 * HZ)
+ 
+ #define ATH11K_MON_TIMER_INTERVAL  10
++#define ATH11K_AHB_MON_REAP_INTERVAL_MS 500
+ #define ATH11K_RESET_TIMEOUT_HZ (20 * HZ)
+ #define ATH11K_RESET_MAX_FAIL_COUNT_FIRST 3
+ #define ATH11K_RESET_MAX_FAIL_COUNT_FINAL 5
+@@ -195,7 +198,9 @@ struct ath11k_ext_irq_grp {
+ 	u32 num_irq;
+ 	u32 grp_id;
+ 	u64 timestamp;
++	spinlock_t irq_lock;
+ 	bool napi_enabled;
++	bool irq_disabled;
+ 	struct napi_struct napi;
+ 	struct net_device *napi_ndev;
+ };
+@@ -1537,6 +1542,14 @@ static inline const char *ath11k_bus_str
+ 	return "unknown";
+ }
+ 
++static inline bool ath11k_ahb_mon_batch_enabled(const struct ath11k_base *ab)
++{
++	return ab->nss.enabled &&
++	       ab->hif.bus == ATH11K_BUS_AHB &&
++	       !ab->hw_params.hybrid_bus_type &&
++	       !ath11k_ahb_ppdu_end_irq;
++}
++
+ void ath11k_core_pm_notifier_unregister(struct ath11k_base *ab);
+ 
+ static inline struct ath11k_peer *ath11k_peer_find_by_addr(struct ath11k *ar,
+--- a/drivers/net/wireless/ath/ath11k/ahb.c
++++ b/drivers/net/wireless/ath/ath11k/ahb.c
+@@ -244,20 +244,28 @@ static void __ath11k_ahb_ext_irq_disable
+ {
+ 	int i;
+ 
++	timer_delete_sync(&ab->mon_reap_timer);
++
+ 	for (i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++) {
+ 		struct ath11k_ext_irq_grp *irq_grp = &ab->ext_irq_grp[i];
++		unsigned long flags;
+ 
+ 		/* Already disabled. disable_irq() nests, and the single
+ 		 * ath11k_ahb_ext_irq_enable() would leave the group off.
+ 		 */
+ 		if (!irq_grp->napi_enabled)
+ 			continue;
+ 
+-		ath11k_ahb_ext_grp_disable(irq_grp);
++		spin_lock_irqsave(&irq_grp->irq_lock, flags);
++		irq_grp->napi_enabled = false;
++		if (!irq_grp->irq_disabled) {
++			irq_grp->irq_disabled = true;
++			ath11k_ahb_ext_grp_disable(irq_grp);
++		}
++		spin_unlock_irqrestore(&irq_grp->irq_lock, flags);
+ 
+ 		napi_synchronize(&irq_grp->napi);
+ 		napi_disable(&irq_grp->napi);
+-		irq_grp->napi_enabled = false;
+ 	}
+ }
+ 
+@@ -392,14 +400,20 @@ static void ath11k_ahb_ext_irq_enable(st
+ 
+ 	for (i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++) {
+ 		struct ath11k_ext_irq_grp *irq_grp = &ab->ext_irq_grp[i];
++		unsigned long flags;
+ 
+ 		if (!irq_grp->napi_enabled) {
+ 			if (irq_grp->num_irq)
+ 				dev_set_threaded(irq_grp->napi_ndev, NETDEV_NAPI_THREADED_ENABLED);
+ 			napi_enable(&irq_grp->napi);
++			spin_lock_irqsave(&irq_grp->irq_lock, flags);
+ 			irq_grp->napi_enabled = true;
++			if (irq_grp->irq_disabled) {
++				irq_grp->irq_disabled = false;
++				ath11k_ahb_ext_grp_enable(irq_grp);
++			}
++			spin_unlock_irqrestore(&irq_grp->irq_lock, flags);
+ 		}
+-		ath11k_ahb_ext_grp_enable(irq_grp);
+ 	}
+ }
+ 
+@@ -542,9 +556,15 @@ static int ath11k_ahb_ext_grp_napi_poll(
+ 	int work_done;
+ 
+ 	work_done = ath11k_dp_service_srng(ab, irq_grp, budget);
+-	if (work_done < budget) {
+-		napi_complete_done(napi, work_done);
+-		ath11k_ahb_ext_grp_enable(irq_grp);
++	if (work_done < budget && napi_complete_done(napi, work_done)) {
++		unsigned long flags;
++
++		spin_lock_irqsave(&irq_grp->irq_lock, flags);
++		if (irq_grp->napi_enabled && irq_grp->irq_disabled) {
++			irq_grp->irq_disabled = false;
++			ath11k_ahb_ext_grp_enable(irq_grp);
++		}
++		spin_unlock_irqrestore(&irq_grp->irq_lock, flags);
+ 	}
+ 
+ 	if (work_done > budget)
+@@ -556,11 +575,17 @@ static int ath11k_ahb_ext_grp_napi_poll(
+ static irqreturn_t ath11k_ahb_ext_interrupt_handler(int irq, void *arg)
+ {
+ 	struct ath11k_ext_irq_grp *irq_grp = arg;
++	unsigned long flags;
+ 
+ 	/* last interrupt received for this group */
+ 	irq_grp->timestamp = jiffies;
+ 
+-	ath11k_ahb_ext_grp_disable(irq_grp);
++	spin_lock_irqsave(&irq_grp->irq_lock, flags);
++	if (!irq_grp->irq_disabled) {
++		irq_grp->irq_disabled = true;
++		ath11k_ahb_ext_grp_disable(irq_grp);
++	}
++	spin_unlock_irqrestore(&irq_grp->irq_lock, flags);
+ 
+ 	napi_schedule(&irq_grp->napi);
+ 
+@@ -589,6 +614,8 @@ static int ath11k_ahb_config_ext_irq(str
+ 
+ 		irq_grp->ab = ab;
+ 		irq_grp->grp_id = i;
++		spin_lock_init(&irq_grp->irq_lock);
++		irq_grp->irq_disabled = true;
+ 
+ 		irq_grp->napi_ndev = alloc_netdev_dummy(0);
+ 		if (!irq_grp->napi_ndev) {
+@@ -637,9 +664,10 @@ static int ath11k_ahb_config_ext_irq(str
+ 				}
+ 
+ 				if (ab->hw_params.ring_mask->rx_mon_status[i] & BIT(j)) {
+-					irq_grp->irqs[num_irq++] =
+-						ppdu_end_interrupts_mac1 -
+-						ath11k_hw_get_mac_from_pdev_id(hw, j);
++					if (!nss_offload || ath11k_ahb_ppdu_end_irq)
++						irq_grp->irqs[num_irq++] =
++							ppdu_end_interrupts_mac1 -
++							ath11k_hw_get_mac_from_pdev_id(hw, j);
+ 					irq_grp->irqs[num_irq++] =
+ 						rxdma2host_monitor_status_ring_mac1 -
+ 						ath11k_hw_get_mac_from_pdev_id(hw, j);
+--- a/drivers/net/wireless/ath/ath11k/dp.c
++++ b/drivers/net/wireless/ath/ath11k/dp.c
+@@ -316,8 +316,18 @@ int ath11k_dp_srng_setup(struct ath11k_b
+ 		break;
+ 	case HAL_RXDMA_BUF:
+ 	case HAL_RXDMA_MONITOR_BUF:
+-	case HAL_RXDMA_MONITOR_STATUS:
+ 		params.low_threshold = num_entries >> 3;
++		params.flags |= HAL_SRNG_FLAGS_LOW_THRESH_INTR_EN;
++		params.intr_batch_cntr_thres_entries = 0;
++		params.intr_timer_thres_us = srng_rx_timer_us;
++		break;
++	case HAL_RXDMA_MONITOR_STATUS:
++		if (ath11k_ahb_mon_batch_enabled(ab))
++			params.low_threshold = num_entries > 32 ?
++					       num_entries - 32 :
++					       (num_entries >> 1);
++		else
++			params.low_threshold = num_entries >> 3;
+ 		params.flags |= HAL_SRNG_FLAGS_LOW_THRESH_INTR_EN;
+ 		params.intr_batch_cntr_thres_entries = 0;
+ 		params.intr_timer_thres_us = srng_rx_timer_us;
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -615,6 +615,10 @@ enum htt_ppdu_stats_tag_type {
+ 	HTT_PPDU_STATS_TAG_MAX,
+ };
+ 
++#define HTT_PPDU_STATS_TAG_MINIMAL (BIT(HTT_PPDU_STATS_TAG_COMMON) \
++				   | BIT(HTT_PPDU_STATS_TAG_USR_COMMON) \
++				   | BIT(HTT_PPDU_STATS_TAG_USR_RATE))
++
+ #define HTT_PPDU_STATS_TAG_DEFAULT (BIT(HTT_PPDU_STATS_TAG_COMMON) \
+ 				   | BIT(HTT_PPDU_STATS_TAG_USR_COMMON) \
+ 				   | BIT(HTT_PPDU_STATS_TAG_USR_RATE) \
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -360,6 +360,28 @@ static void ath11k_dp_service_mon_ring(s
+ 		  msecs_to_jiffies(ATH11K_MON_TIMER_INTERVAL));
+ }
+ 
++static void ath11k_dp_service_ahb_mon_napi(struct timer_list *t)
++{
++	struct ath11k_base *ab = timer_container_of(ab, t, mon_reap_timer);
++	int i;
++
++	if (test_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags))
++		return;
++
++	for (i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++) {
++		struct ath11k_ext_irq_grp *irq_grp = &ab->ext_irq_grp[i];
++
++		if (!ab->hw_params.ring_mask->rx_mon_status[i])
++			continue;
++		if (!READ_ONCE(irq_grp->napi_enabled))
++			continue;
++		napi_schedule(&irq_grp->napi);
++	}
++
++	mod_timer(&ab->mon_reap_timer, jiffies +
++		  msecs_to_jiffies(ATH11K_AHB_MON_REAP_INTERVAL_MS));
++}
++
+ static int ath11k_dp_purge_mon_ring(struct ath11k_base *ab)
+ {
+ 	int i, reaped = 0;
+@@ -727,6 +747,9 @@ static int ath11k_dp_rx_pdev_alloc(struc
+ 			    ath11k_dp_service_mon_ring, 0);
+ 		return 0;
+ 	}
++	if (ath11k_ahb_mon_batch_enabled(ar->ab) && !ar->ab->mon_reap_timer.function)
++		timer_setup(&ar->ab->mon_reap_timer,
++			    ath11k_dp_service_ahb_mon_napi, 0);
+ 
+ 	ret = ath11k_dp_srng_setup(ar->ab,
+ 				   &dp->rxdma_mon_buf_ring.refill_buf_ring,
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -7034,9 +7034,16 @@ int ath11k_mac_config_mon_status_default
+ 						       &tlv_filter);
+ 	}
+ 
+-	if (enable && !ar->ab->hw_params.rxdma1_enable)
+-		mod_timer(&ar->ab->mon_reap_timer, jiffies +
+-			  msecs_to_jiffies(ATH11K_MON_TIMER_INTERVAL));
++	if (enable) {
++		if (!ar->ab->hw_params.rxdma1_enable)
++			mod_timer(&ar->ab->mon_reap_timer, jiffies +
++				  msecs_to_jiffies(ATH11K_MON_TIMER_INTERVAL));
++		else if (ath11k_ahb_mon_batch_enabled(ar->ab))
++			mod_timer(&ar->ab->mon_reap_timer, jiffies +
++				  msecs_to_jiffies(ATH11K_AHB_MON_REAP_INTERVAL_MS));
++	} else if (ath11k_ahb_mon_batch_enabled(ar->ab)) {
++		timer_delete_sync(&ar->ab->mon_reap_timer);
++	}
+ 
+ 	return ret;
+ }
+@@ -7133,8 +7140,14 @@ static int ath11k_mac_setup_radio(struct
+ 		goto err;
+ 	}
+ 
+-	ret = ath11k_dp_tx_htt_h2t_ppdu_stats_req(ar,
+-						  HTT_PPDU_STATS_TAG_DEFAULT);
++	{
++		u32 ppdu_stats_mask = HTT_PPDU_STATS_TAG_DEFAULT;
++
++		if (ab->nss.enabled && ath11k_ppdu_stats_minimal &&
++		    !ath11k_debugfs_is_extd_tx_stats_enabled(ar))
++			ppdu_stats_mask = HTT_PPDU_STATS_TAG_MINIMAL;
++		ret = ath11k_dp_tx_htt_h2t_ppdu_stats_req(ar, ppdu_stats_mask);
++	}
+ 	if (ret) {
+ 		ath11k_err(ab, "failed to req ppdu stats: %d\n", ret);
+ 		goto err;
