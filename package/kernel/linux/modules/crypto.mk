@@ -703,7 +703,7 @@ define KernelPackage/crypto-michael-mic
   DEPENDS:=+kmod-crypto-hash
   KCONFIG:=CONFIG_CRYPTO_MICHAEL_MIC
   FILES:=$(LINUX_DIR)/crypto/michael_mic.ko
-  AUTOLOAD:=$(call AutoLoad,09,michael_mic)
+  # Loaded on demand via crypto-michael_mic alias (legacy TKIP only).
   $(call AddDepends/crypto)
 endef
 
@@ -775,7 +775,7 @@ define KernelPackage/crypto-rng
 	$(LINUX_DIR)/crypto/drbg.ko \
 	$(LINUX_DIR)/crypto/jitterentropy_rng.ko \
 	$(LINUX_DIR)/crypto/rng.ko
-  AUTOLOAD:=$(call AutoLoad,09,drbg jitterentropy_rng rng)
+  # Loaded on demand via crypto-stdrng / crypto-jitterentropy_rng aliases (rng is builtin).
   $(call AddDepends/crypto)
 endef
 
@@ -788,7 +788,7 @@ define KernelPackage/crypto-geniv
   DEPENDS:=+kmod-crypto-rng +kmod-crypto-aead
   KCONFIG:=CONFIG_CRYPTO_GENIV
   FILES:=$(LINUX_DIR)/crypto/geniv.ko
-  AUTOLOAD:=$(call AutoLoad,09,geniv)
+  # Loaded on demand as a dependency of seqiv / echainiv.
   $(call AddDepends/crypto)
 endef
 
@@ -800,7 +800,7 @@ define KernelPackage/crypto-seqiv
   DEPENDS:=+kmod-crypto-aead +kmod-crypto-rng +kmod-crypto-geniv
   KCONFIG:=CONFIG_CRYPTO_SEQIV
   FILES:=$(LINUX_DIR)/crypto/seqiv.ko
-  AUTOLOAD:=$(call AutoLoad,09,seqiv)
+  # Loaded on demand via crypto-seqiv alias.
   $(call AddDepends/crypto)
 endef
 
@@ -827,7 +827,7 @@ define KernelPackage/crypto-sha3
   DEPENDS:=+kmod-crypto-hash
   KCONFIG:= CONFIG_CRYPTO_SHA3
   FILES:=$(LINUX_DIR)/crypto/sha3_generic.ko
-  AUTOLOAD:=$(call AutoLoad,09,sha3_generic)
+  # Loaded on demand via crypto-sha3-* aliases.
   $(call AddDepends/crypto)
 endef
 
@@ -857,7 +857,7 @@ define KernelPackage/crypto-sha512
   FILES:= \
 	$(LINUX_DIR)/crypto/sha512.ko \
 	$(LINUX_DIR)/lib/crypto/libsha512.ko
-  AUTOLOAD:=$(call AutoLoad,09,sha512)
+  # Loaded on demand via crypto-sha512 / crypto-hmac(sha512) aliases.
   $(call AddDepends/crypto)
 endef
 

@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=nss-wifi
-PKG_RELEASE:=18
+PKG_RELEASE:=19
 PKG_LICENSE:=GPL-2.0-only
 
 include $(INCLUDE_DIR)/package.mk
@@ -29,10 +29,12 @@ define Build/Compile
 		-o $(PKG_BUILD_DIR)/nss-relay-wait ./files/nss-relay-wait.c
 	$(TARGET_CC) $(TARGET_CPPFLAGS) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) \
 		-o $(PKG_BUILD_DIR)/nss-relay-neighbor ./files/nss-relay-neighbor.c
+	$(TARGET_CC) $(TARGET_CPPFLAGS) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) \
+		-o $(PKG_BUILD_DIR)/udhcpc-arp-guard ./files/udhcpc-arp-guard.c
 endef
 
 define Package/nss-wifi/install
-	$(INSTALL_DIR) $(1)/etc/init.d $(1)/etc/config $(1)/usr/sbin $(1)/usr/lib
+	$(INSTALL_DIR) $(1)/etc/init.d $(1)/etc/config $(1)/etc/udhcpc.user.d $(1)/usr/sbin $(1)/usr/lib
 		$(INSTALL_BIN) ./files/nss-wifi.init $(1)/etc/init.d/nss-wifi
 		$(INSTALL_BIN) ./files/nss-lan.init $(1)/etc/init.d/nss-lan
 	$(INSTALL_CONF) ./files/nss-wifi.config $(1)/etc/config/nss-wifi
@@ -46,6 +48,8 @@ define Package/nss-wifi/install
 	$(INSTALL_DATA) ./files/nss-relay-neighbor-watch.uc $(1)/usr/lib/nss-relay-neighbor-watch.uc
 	$(INSTALL_DATA) ./files/nss-neighbor-state.uc $(1)/usr/lib/nss-neighbor-state.uc
 	$(INSTALL_BIN) ./files/nss-neighbor.init $(1)/etc/init.d/nss-neighbor
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/udhcpc-arp-guard $(1)/usr/sbin/udhcpc-arp-guard
+	$(INSTALL_DATA) ./files/10-udhcpc-arp-guard $(1)/etc/udhcpc.user.d/10-udhcpc-arp-guard
 endef
 
 $(eval $(call BuildPackage,nss-wifi))

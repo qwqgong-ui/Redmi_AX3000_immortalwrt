@@ -57,6 +57,8 @@ echo "###NSS_N2H###"
 cat /sys/kernel/debug/qca-nss-drv/stats/n2h 2>/dev/null || true
 echo "###NSS_DRV###"
 cat /sys/kernel/debug/qca-nss-drv/stats/drv 2>/dev/null || true
+echo "###NSS_STATUS_BY_IF###"
+cat /sys/kernel/debug/qca-nss-drv/stats/status_sync_by_if 2>/dev/null || true
 echo "###DWMAC###"
 cat /sys/kernel/debug/qca-dwmac-nss/status 2>/dev/null || true
 echo "###TC_ETH1###"
@@ -70,18 +72,37 @@ done
 echo "###ECM###"
 echo "v4=$(cat /sys/kernel/debug/ecm/ecm_nss_ipv4/accelerated_count 2>/dev/null || echo -1)"
 echo "v6=$(cat /sys/kernel/debug/ecm/ecm_nss_ipv6/accelerated_count 2>/dev/null || echo -1)"
+echo "v4_stats_req=$(sed -n 's/.*success=\([0-9]*\).*/\1/p' /sys/kernel/debug/ecm/ecm_nss_ipv4/stats_request_counter 2>/dev/null || echo -1)"
+echo "v6_stop=$(cat /sys/kernel/debug/ecm/front_end_ipv6_stop 2>/dev/null || echo -1)"
+echo "v6_br_local_ign=$(awk '/bridge_local_packets_ignored/ {print $2; exit}' /sys/kernel/debug/ecm/stats/ipv6_exception_cmn 2>/dev/null || echo 0)"
+echo "ecm_sync_period_ms=$(cat /sys/module/ecm/parameters/stats_sync_period_ms 2>/dev/null || echo -1)"
 echo "dsa_ready=$(cat /sys/module/qca_dsa_nss/parameters/ready 2>/dev/null || echo missing)"
 echo "###SYSCTL_ZRAM###"
 echo "zram_comp=$(cat /sys/block/zram0/comp_algorithm 2>/dev/null || echo missing)"
 echo "vm_stat_interval=$(cat /proc/sys/vm/stat_interval 2>/dev/null || echo -1)"
 echo "vm_min_free_kbytes=$(cat /proc/sys/vm/min_free_kbytes 2>/dev/null || echo -1)"
 echo "skb_defer_max=$(cat /proc/sys/net/core/skb_defer_max 2>/dev/null || echo -1)"
+echo "ct_buckets=$(cat /proc/sys/net/netfilter/nf_conntrack_buckets 2>/dev/null || echo -1)"
+echo "ct_syn_sent=$(cat /proc/sys/net/netfilter/nf_conntrack_tcp_timeout_syn_sent 2>/dev/null || echo -1)"
+echo "ct_be_liberal=$(cat /proc/sys/net/netfilter/nf_conntrack_tcp_be_liberal 2>/dev/null || echo -1)"
+echo "io_uring_sysctl=$(test -r /proc/sys/kernel/io_uring_disabled && cat /proc/sys/kernel/io_uring_disabled || echo missing)"
+echo "mitigation_core0=$(cat /proc/sys/dev/nss/n2hcfg/mitigation_core0 2>/dev/null || echo -1)"
+echo "fw4_wan_invalid_drops=$(nft list chain inet fw4 accept_to_wan 2>/dev/null | sed -n 's/.*ct state invalid counter packets \([0-9]*\).*/\1/p' | head -n1)"
+echo "ce_non_cpu0=$(awk '$NF ~ /^ce[0-5]$/ { sub(/:$/, "", $1); print $1 }' /proc/interrupts | while read -r q; do a=$(cat /proc/irq/$q/smp_affinity_list 2>/dev/null); [ "$a" = "0" ] || echo "$q:$a"; done | tr '\n' ',')"
 echo "packet_steering_links=$(ls /etc/rc.d/*packet_steering* 2>/dev/null | wc -l)"
 echo "ahb_ppdu_end_irq=$(cat /sys/module/ath11k/parameters/ahb_ppdu_end_irq 2>/dev/null || echo missing)"
 echo "ppdu_stats_minimal=$(cat /sys/module/ath11k/parameters/ppdu_stats_minimal 2>/dev/null || echo missing)"
 echo "uci_latency_rev=$(uci -q get system.@system[0].ax3000_latency_rev 2>/dev/null || echo missing)"
 echo "uci_rssi_ignore=$(uci -q get wireless.radio0.rssi_ignore_probe_request 2>/dev/null || echo missing)"
 echo "hostapd_rssi=$(grep -m1 '^rssi_ignore_probe_request=' /var/run/hostapd-phy0.conf 2>/dev/null || echo missing)"
+echo "arp_guard_bin=$(test -x /usr/sbin/udhcpc-arp-guard && echo 1 || echo 0)"
+echo "arp_guard_hook=$(test -r /etc/udhcpc.user.d/10-udhcpc-arp-guard && echo 1 || echo 0)"
+echo "dhcp_port67=$(netstat -lnu 2>/dev/null | awk '$4 ~ /:67$/ {found=1} END {print found+0}')"
+echo "c123_ports=$(netstat -lnt 2>/dev/null | awk '$4 ~ /:1789[45]$/ {found=1} END {print found+0}')"
+echo "###LSMOD###"
+cat /proc/modules 2>/dev/null || true
+echo "###CRASH_LOOPS###"
+logread 2>/dev/null | grep -E "failed to clone/fork|in a crash loop" || true
 echo "###THERMAL###"
 for z in /sys/class/thermal/thermal_zone*; do
   [ -r "$z/temp" ] && echo "$(cat "$z/type"):$(cat "$z/temp")"
@@ -97,7 +118,7 @@ for p in /proc/[0-9]*; do
   comm="$(cat "$p/comm" 2>/dev/null || true)"
   cmd="$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null || true)"
   case "$comm:$cmd" in
-    c123:*|hostapd:*|napi/ath11k_ahb0:*|ucode:*nss-sqm-watch*|ucode:*nss-relay-neighbor*|netifd:*|ubusd:*)
+    c123:*|dnsmasq:*|ntpd:*|hostapd:*|napi/ath11k_ahb0:*|napi/ath11k_pci0:*|ucode:*nss-sqm-watch*|ucode:*nss-relay-neighbor*|netifd:*|ubusd:*|udhcpc-arp-guard:*)
       stat_line="$(cat "$p/stat" 2>/dev/null || true)"
       fds="$(ls "$p/fd" 2>/dev/null | wc -l)"
       echo "PROC pid=$pid fds=$fds comm=$comm cmd=$cmd ||| $stat_line"
@@ -308,6 +329,13 @@ def collect_snapshot(host: str) -> dict[str, object]:
 
     dmesg_lines = sections.get("DMESG", "").splitlines()
     dmesg_faults = [ln for ln in dmesg_lines if DMESG_FAULT_RE.search(ln)]
+    crash_loops = [ln for ln in sections.get("CRASH_LOOPS", "").splitlines() if ln.strip()]
+
+    lsmod_mods: dict[str, int] = {}
+    for ln in sections.get("LSMOD", "").splitlines():
+        parts = ln.split()
+        if len(parts) >= 2 and parts[1].isdigit():
+            lsmod_mods[parts[0]] = int(parts[1])
 
     return {
         "ts": time.time(),
@@ -324,6 +352,9 @@ def collect_snapshot(host: str) -> dict[str, object]:
         "interrupts": parse_interrupts(sections.get("INTERRUPTS", "")),
         "nss_n2h": parse_nss_stats(sections.get("NSS_N2H", "")),
         "nss_drv": parse_nss_stats(sections.get("NSS_DRV", "")),
+        "nss_status_by_if": sections.get("NSS_STATUS_BY_IF", "").strip(),
+        "lsmod": lsmod_mods,
+        "crash_loops": crash_loops,
         "dwmac_eth1": parse_dwmac_eth1(sections.get("DWMAC", "")),
         "eth1_requeues": eth1_requeues,
         "netdevs": netdevs,
@@ -375,7 +406,7 @@ def run_traffic_workload(host: str, secs: int) -> dict[str, object]:
     ]
     proxy_urls = [
         "https://www.google.com/generate_204",
-        "https://1.1.1.1/cdn-cgi/trace",
+        "https://www.cloudflare.com/cdn-cgi/trace",
     ]
     dns_hosts = ["www.baidu.com", "www.google.com", "github.com", "cloudflare.com", "qq.com"]
 
@@ -523,6 +554,26 @@ tc -s qdisc show dev phy0-ap0 2>/dev/null | head -n 2
     return {"sqm_reload_s": round(elapsed, 3), "phy0_qdisc": out.strip()}
 
 
+def check_arp_guard_live(host: str) -> dict[str, object]:
+    """Run non-destructive positive (gateway IP) and negative (own IP) RFC 5227 probes on phy1-sta0."""
+    out = rssh(host, r'''
+gw=$(ip -4 route show default dev phy1-sta0 2>/dev/null | awk '{print $3; exit}')
+own=$(ip -4 -o addr show dev phy1-sta0 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4; exit}')
+echo "gw=${gw:-none} own=${own:-none}"
+if [ -x /usr/sbin/udhcpc-arp-guard ] && [ -n "$gw" ] && [ -n "$own" ]; then
+  pos_mac=$(/usr/sbin/udhcpc-arp-guard probe phy1-sta0 "$gw" 2>/dev/null); pos_rc=$?
+  neg_mac=$(/usr/sbin/udhcpc-arp-guard probe phy1-sta0 "$own" 2>/dev/null); neg_rc=$?
+  echo "pos_rc=$pos_rc pos_mac=${pos_mac:-none} neg_rc=$neg_rc neg_mac=${neg_mac:-none}"
+fi
+''', timeout=15)
+    info: dict[str, object] = {"gw": "none", "own": "none", "pos_rc": -1, "pos_mac": "none", "neg_rc": -1}
+    for tok in out.split():
+        if "=" in tok:
+            k, v = tok.split("=", 1)
+            info[k] = int(v) if k.endswith("_rc") and v.lstrip("-").isdigit() else v
+    return info
+
+
 def find_proc(snap: dict[str, object], match_fn) -> dict[str, object] | None:
     for p in snap["procs"]:
         if match_fn(p):
@@ -594,10 +645,11 @@ def main() -> int:
     traf_res = run_traffic_workload(args.host, args.traffic_secs)
     print(f"      -> direct={traf_res['direct_ok']}/{traf_res['direct_ok']+traf_res['direct_fail']} proxy={traf_res['proxy_ok']}/{traf_res['proxy_ok']+traf_res['proxy_fail']} dns={traf_res['dns_ok']} ecm_v4_peak={traf_res['ecm_peak_v4']}")
 
-    print("[4/5] Workload 3 & 4: 2.4G wireless refresh + SQM event response...")
+    print("[4/5] Workload 3 & 4: 2.4G wireless refresh + SQM event + ARP guard live probe...")
     wifi_res = check_2g_wireless_refresh(args.host)
     ev_res = check_event_response(args.host)
-    print(f"      -> 2.4G stations={wifi_res['station_count']} inactive_after_ping={wifi_res['refreshed_inactive_ms']}ms sqm_reload={ev_res['sqm_reload_s']}s")
+    arp_res = check_arp_guard_live(args.host)
+    print(f"      -> 2.4G stations={wifi_res['station_count']} inactive_after_ping={wifi_res['refreshed_inactive_ms']}ms sqm_reload={ev_res['sqm_reload_s']}s arp_guard(pos={arp_res['pos_rc']}/{arp_res['pos_mac']} neg={arp_res['neg_rc']})")
 
     print("[5/5] Collecting T1 post-stress snapshot & evaluating all hard gates...")
     t1 = collect_snapshot(args.host)
@@ -634,14 +686,34 @@ def main() -> int:
     ecm_v4_ok = max(traf_res["ecm_peak_v4"], int(t1["misc"].get("v4", "0"))) > 0
     dsa_ok = t1["misc"].get("dsa_ready") == "Y"
     dwmac_up = t1["dwmac_eth1"].get("fw_link") == "up"
-    add_gate("A4-ZeroFault", "Core business (c123/proxy/direct/ECM/DSA/DWMAC)",
-             f"c123_pid_stable={c123_same} proxy_ok={traf_res['proxy_ok']} direct_ok={traf_res['direct_ok']} ecm_v4_peak={traf_res['ecm_peak_v4']} dsa={t1['misc'].get('dsa_ready')} eth1={t1['dwmac_eth1'].get('fw_link')}",
-             c123_same and traf_res["proxy_ok"] > 0 and traf_res["direct_ok"] > 0 and ecm_v4_ok and dsa_ok and dwmac_up)
+    add_gate("A4-ZeroFault", "Core business (c123/proxy/direct/DNS 100%, ECM/DSA)",
+             f"c123_pid_stable={c123_same} proxy={traf_res['proxy_ok']}/{traf_res['proxy_ok']+traf_res['proxy_fail']} direct={traf_res['direct_ok']}/{traf_res['direct_ok']+traf_res['direct_fail']} dns={traf_res['dns_ok']}/{traf_res['dns_ok']+traf_res['dns_fail']} ecm_v4_peak={traf_res['ecm_peak_v4']} dsa={t1['misc'].get('dsa_ready')} eth1={t1['dwmac_eth1'].get('fw_link')}",
+             c123_same and traf_res["proxy_ok"] > 0 and traf_res["proxy_fail"] == 0 and traf_res["direct_ok"] > 0 and traf_res["direct_fail"] == 0 and traf_res["dns_ok"] > 0 and traf_res["dns_fail"] == 0 and ecm_v4_ok and dsa_ok and dwmac_up)
 
     max_temp = max(t1["thermal_c"].values()) if t1["thermal_c"] else 999.0
     add_gate("A5-ZeroFault", "Thermal safety (< 70C all 4 zones)",
              f"max={max_temp:.1f}C ({', '.join(f'{k}={v:.1f}C' for k, v in sorted(t1['thermal_c'].items()))})",
              bool(t1["thermal_c"]) and max_temp < 70.0)
+
+    iouring_ok = t1["misc"].get("io_uring_sysctl") == "0"
+    add_gate("A6-ZeroFault", "CONFIG_IO_URING preserved & enabled for c123",
+             f"io_uring_disabled={t1['misc'].get('io_uring_sysctl')}",
+             iouring_ok)
+
+    ce_bad = t1["misc"].get("ce_non_cpu0", "").strip(",")
+    mit0 = t1["misc"].get("mitigation_core0")
+    mfk = t1["misc"].get("vm_min_free_kbytes")
+    add_gate("A7-ZeroFault", "HW redlines (CE->CPU0, mit0=0, min_free=12288)",
+             f"ce_non_cpu0='{ce_bad}' mitigation_core0={mit0} min_free_kbytes={mfk}",
+             ce_bad == "" and mit0 == "0" and mfk == "12288")
+
+    dnsmasq_p = find_proc(t1, lambda p: p["comm"] == "dnsmasq")
+    ntpd_p = find_proc(t1, lambda p: p["comm"] == "ntpd")
+    dhcp67_ok = t1["misc"].get("dhcp_port67") == "1"
+    crash_cnt = len(t1.get("crash_loops", []))
+    add_gate("A8-ZeroFault", "Jailed services healthy (dnsmasq/ntpd, 0 crash loops)",
+             f"dnsmasq_pid={dnsmasq_p['pid'] if dnsmasq_p else None} dhcp67={dhcp67_ok} ntpd_pid={ntpd_p['pid'] if ntpd_p else None} crash_loops={crash_cnt}",
+             dnsmasq_p is not None and dhcp67_ok and ntpd_p is not None and crash_cnt == 0)
 
     # === Goal B: Zero-Drop Gates (11 items, Δ = 0) ===
     udp_rcv_d = t1["snmp"].get("Udp:RcvbufErrors", 0) - t0["snmp"].get("Udp:RcvbufErrors", 0)
@@ -688,12 +760,19 @@ def main() -> int:
              f"tx={ping_res['tx']} rx={ping_res['rx']} loss={ping_res['loss_pct']}%",
              ping_res["loss_pct"] == 0.0 and ping_res["rx"] == ping_res["tx"])
 
-    # === Goal C: Quantified Improvement Gates (11 items) ===
+    fw4_inv_t0 = int(t0["misc"].get("fw4_wan_invalid_drops") or 0)
+    fw4_inv_t1 = int(t1["misc"].get("fw4_wan_invalid_drops") or 0)
+    fw4_inv_d = fw4_inv_t1 - fw4_inv_t0
+    add_gate("B12-ZeroDrop", "fw4 WAN invalid drops <=5 (0 mid-stream; orphan FINs only)",
+             f"total={fw4_inv_t1} (Δ={fw4_inv_d}, ct_be_liberal={t1['misc'].get('ct_be_liberal')})",
+             t1["misc"].get("ct_be_liberal") == "1" and fw4_inv_d <= 5)
+
+    # === Goal C: Quantified Improvement Gates (15 items) ===
     mem_total = t1["meminfo"].get("MemTotal", 0)
-    base_mem = baseline["meminfo"].get("MemTotal", 178020) if baseline else 178020
-    add_gate("C1-Quant", "MemTotal >= 178,620 KiB (net +>=600 KiB)",
-             f"{mem_total} KiB (baseline {base_mem} KiB, net +{mem_total - base_mem} KiB)",
-             mem_total >= 178620)
+    base_mem = baseline["meminfo"].get("MemTotal", 178916) if baseline else 178916
+    add_gate("C1-Quant", "MemTotal >= 178,916 KiB (0 regression; SYSVIPC/IPC_NS kept)",
+             f"{mem_total} KiB (Phase 2 baseline {base_mem} KiB, net {mem_total - base_mem:+d} KiB)",
+             mem_total >= 178916)
 
     ppdu_found, ppdu_cnt = irq_total_by_name(t1, "ppdu-end-interrupts-mac1")
     add_gate("C2-Quant", "2.4G ppdu-end-interrupts-mac1 eliminated",
@@ -777,6 +856,57 @@ def main() -> int:
     add_gate("C11-Quant", "skb_defer_max=128 & packet_steering disabled",
              f"skb_defer_max={t1['misc'].get('skb_defer_max')} packet_steering_links={t1['misc'].get('packet_steering_links')}",
              skb_ok and ps_off)
+
+    # === Phase 3 New Quantified Gates (C12..C15) ===
+    st_by_if = t1.get("nss_status_by_if", "")
+    st_ok = "total pkts=" in st_by_if and "if=" in st_by_if
+    ecm_period = int(t1["misc"].get("ecm_sync_period_ms", "-1"))
+    ecm_req_d = int(t1["misc"].get("v4_stats_req", "0")) - int(t0["misc"].get("v4_stats_req", "0"))
+    ecm_rpc_rate = ecm_req_d / dt
+    add_gate("C12-Quant", "NSS status_sync_by_if active & ECM <=4.5 RPC/s",
+             f"status_by_if={st_ok} period_ms={ecm_period} ecm_rpc={ecm_rpc_rate:.2f}/s (Δ={ecm_req_d}/{dt:.1f}s)",
+             st_ok and ecm_period == 8000 and ecm_rpc_rate <= 4.5)
+
+    _, dp0 = irq_total_by_name(t0, "DP_EXT_IRQ")
+    dp_found, dp1 = irq_total_by_name(t1, "DP_EXT_IRQ")
+    dp_rate = (dp1 - dp0) / dt
+    pci_t0 = find_proc(t0, lambda p: p["comm"] == "napi/ath11k_pci0:3-0")
+    pci_t1 = find_proc(t1, lambda p: p["comm"] == "napi/ath11k_pci0:3-0")
+    pci_pct = (((pci_t1["cpu_ticks"] - pci_t0["cpu_ticks"]) / 100.0) / dt * 100.0) if (pci_t0 and pci_t1) else 999.0
+    add_gate("C13-Quant", "5G DP_EXT_IRQ <=10/s (active WAN) & napi_pci <=0.5%",
+             f"present={dp_found} rate={dp_rate:.2f}/s napi_pci_cpu={pci_pct:.4f}%",
+             dp_found and dp_rate <= 10.0 and pci_t0 is not None and pci_t1 is not None and pci_pct <= 0.5)
+
+    idle_mods_expected_absent = (
+        "michael_mic", "sha3_generic", "sha512", "libsha512", "drbg",
+        "jitterentropy_rng", "geniv", "seqiv", "nf_tproxy_ipv4", "nf_tproxy_ipv6",
+        "nft_tproxy", "nft_redir", "nft_masq",
+    )
+    loaded_idle = [m for m in idle_mods_expected_absent if m in t1.get("lsmod", {})]
+    lsmod_kib = sum(t1.get("lsmod", {}).values()) // 1024
+    # Phase 2 /proc/modules footprint was 3144 KiB across 64 modules; offloading 13 idle modules (-180 KiB) + ct_buckets 3072->2048 (-8 KiB) saves >=188 KiB.
+    base_kmod_kib = 3144
+    total_saved_kib = (mem_total - base_mem) + (base_kmod_kib - lsmod_kib) + (8 if t1["misc"].get("ct_buckets") == "2048" else 0)
+    add_gate("C14-Quant", "13 idle kmods offloaded & Phase 3 RAM saved >=188KiB",
+             f"mods={len(t1.get('lsmod', {}))} kmods={lsmod_kib}KiB (-{base_kmod_kib - lsmod_kib}KiB) total_net_saved~={total_saved_kib}KiB still_loaded={loaded_idle}",
+             len(loaded_idle) == 0 and lsmod_kib <= 2980 and total_saved_kib >= 188)
+
+    ct_bkt = t1["misc"].get("ct_buckets")
+    ct_syn = t1["misc"].get("ct_syn_sent")
+    ct_lib = t1["misc"].get("ct_be_liberal")
+    v6_stop = t1["misc"].get("v6_stop")
+    v6_ign_d = int(t1["misc"].get("v6_br_local_ign", "0")) - int(t0["misc"].get("v6_br_local_ign", "0"))
+    guard_daemon = find_proc(t1, lambda p: p["comm"] == "udhcpc-arp-guard")
+    arp_ok = (
+        t1["misc"].get("arp_guard_bin") == "1"
+        and t1["misc"].get("arp_guard_hook") == "1"
+        and guard_daemon is None
+        and arp_res["pos_rc"] == 10
+        and arp_res["neg_rc"] == 0
+    )
+    add_gate("C15-Quant", "CT(2048/30s/lib=1), ECM v6 auto-off, ARP guard",
+             f"bkt={ct_bkt} syn={ct_syn} lib={ct_lib} v6_stop={v6_stop}(ign_Δ={v6_ign_d}) arp_ok={arp_ok}(pos={arp_res['pos_rc']}/{arp_res['pos_mac']} neg={arp_res['neg_rc']})",
+             ct_bkt == "2048" and ct_syn == "30" and ct_lib == "1" and v6_stop == "1" and v6_ign_d == 0 and arp_ok)
 
     print("\n" + "=" * 100)
     print(f"{'STATUS':<6} | {'GATE':<13} | {'CHECK':<46} | DETAIL")

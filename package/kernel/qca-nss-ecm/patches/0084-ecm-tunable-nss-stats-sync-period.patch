@@ -1,0 +1,127 @@
+Subject: [PATCH] frontends/nss: make stats sync period runtime-tunable (default 8000 ms) and non-blocking
+
+Patch 0083 relaxed CONN_STATS_SYNC_MANY from 1000 ms to 3000 ms, yet each
+paginated walk still issues ~26 firmware RPCs per round (~10.4 RPC/s on
+IPQ5018) and holds a kworker thread sleeping in msleep_interruptible()
+between rounds (which delays rmmod/reload by up to one full period).
+
+Expose /sys/module/ecm/parameters/stats_sync_period_ms (1000..15000 ms,
+default 8000 ms — retaining a 3.75x margin under the 30 s UDP conntrack
+timeout) and replace the inter-round msleep_interruptible() with
+queue_delayed_work() so workers return immediately while waiting for the
+next round and module unload remains instantaneous.
+
+--- a/ecm_init.c
++++ b/ecm_init.c
+@@ -78,6 +78,40 @@
+ module_param(ecm_sixth_tuple_mode, int, 0644);
+ MODULE_PARM_DESC(ecm_sixth_tuple_mode, "Sixth tuple mode: 0=disable, 1=vsi, 2=vlan");
+ 
++#define ECM_NSS_STATS_SYNC_PERIOD_MIN_MS 1000U
++#define ECM_NSS_STATS_SYNC_PERIOD_MAX_MS 15000U
++#define ECM_NSS_STATS_SYNC_PERIOD_DEFAULT_MS 8000U
++
++static unsigned int ecm_stats_sync_period_ms = ECM_NSS_STATS_SYNC_PERIOD_DEFAULT_MS;
++
++static int ecm_stats_sync_period_ms_set(const char *val, const struct kernel_param *kp)
++{
++	unsigned int parsed;
++	int ret = kstrtouint(val, 10, &parsed);
++
++	if (ret)
++		return ret;
++	if (parsed < ECM_NSS_STATS_SYNC_PERIOD_MIN_MS ||
++	    parsed > ECM_NSS_STATS_SYNC_PERIOD_MAX_MS)
++		return -EINVAL;
++	WRITE_ONCE(*(unsigned int *)kp->arg, parsed);
++	return 0;
++}
++
++static const struct kernel_param_ops ecm_stats_sync_period_ms_ops = {
++	.set = ecm_stats_sync_period_ms_set,
++	.get = param_get_uint,
++};
++
++module_param_cb(stats_sync_period_ms, &ecm_stats_sync_period_ms_ops,
++		&ecm_stats_sync_period_ms, 0644);
++MODULE_PARM_DESC(stats_sync_period_ms, "NSS connection stats sync period in ms (1000..15000, default 8000)");
++
++unsigned long ecm_nss_stats_sync_period_jiffies(void)
++{
++	return msecs_to_jiffies(READ_ONCE(ecm_stats_sync_period_ms));
++}
++
+ struct dentry *ecm_dentry;	/* Dentry object for top level ecm debugfs directory */
+ 
+ extern int ecm_db_init(struct dentry *dentry);
+--- a/frontends/nss/ecm_nss_common.h
++++ b/frontends/nss/ecm_nss_common.h
+@@ -35,6 +35,8 @@
+ #include <net/xfrm.h>
+ #include <net/cfg80211.h>
+ 
++extern unsigned long ecm_nss_stats_sync_period_jiffies(void);
++
+ #ifdef ECM_MULTICAST_ENABLE
+ /* Reject the complete fanout if a host-managed AP appears at any hierarchy
+  * layer. Removing only that output would leave an incomplete hardware rule.
+--- a/frontends/nss/ecm_nss_ipv4.c
++++ b/frontends/nss/ecm_nss_ipv4.c
+@@ -93,7 +93,7 @@
+ 
+ #include "ecm_nss_ipv4_diag.inc"
+ 
+-#define ECM_NSS_IPV4_STATS_SYNC_PERIOD msecs_to_jiffies(3000)
++#define ECM_NSS_IPV4_STATS_SYNC_PERIOD ecm_nss_stats_sync_period_jiffies()
+ #define ECM_NSS_IPV4_STATS_SYNC_IDLE_PERIOD msecs_to_jiffies(30000)
+ #define ECM_NSS_IPV4_STATS_SYNC_UDELAY 4000	/* Delay for 4 ms */
+ #define ECM_NSS_IPV4_STATS_SYNC_TIMEOUT msecs_to_jiffies(5000)	/* Give up on an unanswered request */
+@@ -834,7 +834,17 @@
+ 		}
+ 
+ 		if (time_after(ecm_nss_ipv4_next_req_time, current_jiffies)) {
+-			msleep_interruptible(jiffies_to_msecs(ecm_nss_ipv4_next_req_time - current_jiffies));
++			unsigned long remaining = ecm_nss_ipv4_next_req_time - current_jiffies;
++			unsigned long period = ECM_NSS_IPV4_STATS_SYNC_PERIOD;
++
++			if (remaining > period)
++				remaining = period;
++			spin_lock_bh(&ecm_nss_ipv4_lock);
++			if (!ecm_ipv4_terminate_pending && ecm_nss_ipv4_workqueue)
++				queue_delayed_work(ecm_nss_ipv4_workqueue, &ecm_nss_ipv4_work,
++						   remaining);
++			spin_unlock_bh(&ecm_nss_ipv4_lock);
++			return;
+ 		}
+ 		ecm_nss_ipv4_roll_check_jiffies = jiffies;
+ 		ecm_nss_ipv4_next_req_time = ecm_nss_ipv4_roll_check_jiffies + ECM_NSS_IPV4_STATS_SYNC_PERIOD;
+--- a/frontends/nss/ecm_nss_ipv6.c
++++ b/frontends/nss/ecm_nss_ipv6.c
+@@ -96,7 +96,7 @@
+ #include "ecm_front_end_ipv6.h"
+ #include "ecm_ipv6.h"
+ 
+-#define ECM_NSS_IPV6_STATS_SYNC_PERIOD msecs_to_jiffies(3000)
++#define ECM_NSS_IPV6_STATS_SYNC_PERIOD ecm_nss_stats_sync_period_jiffies()
+ #define ECM_NSS_IPV6_STATS_SYNC_IDLE_PERIOD msecs_to_jiffies(30000)
+ #define ECM_NSS_IPV6_STATS_SYNC_UDELAY 4000	/* Delay for 4ms */
+ #define ECM_NSS_IPV6_STATS_SYNC_TIMEOUT msecs_to_jiffies(5000)	/* Give up on an unanswered request */
+@@ -809,7 +809,17 @@
+ 		}
+ 
+ 		if (time_after(ecm_nss_ipv6_next_req_time, current_jiffies)) {
+-			msleep_interruptible(jiffies_to_msecs(ecm_nss_ipv6_next_req_time - current_jiffies));
++			unsigned long remaining = ecm_nss_ipv6_next_req_time - current_jiffies;
++			unsigned long period = ECM_NSS_IPV6_STATS_SYNC_PERIOD;
++
++			if (remaining > period)
++				remaining = period;
++			spin_lock_bh(&ecm_nss_ipv6_lock);
++			if (!ecm_ipv6_terminate_pending && ecm_nss_ipv6_workqueue)
++				queue_delayed_work(ecm_nss_ipv6_workqueue, &ecm_nss_ipv6_work,
++						   remaining);
++			spin_unlock_bh(&ecm_nss_ipv6_lock);
++			return;
+ 		}
+ 		ecm_nss_ipv6_roll_check_jiffies = jiffies;
+ 		ecm_nss_ipv6_next_req_time = ecm_nss_ipv6_roll_check_jiffies + ECM_NSS_IPV6_STATS_SYNC_PERIOD;

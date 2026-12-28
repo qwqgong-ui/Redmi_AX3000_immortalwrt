@@ -6,6 +6,7 @@
 # CONFIG_ARM64_SVE is not set
 # CONFIG_ARM64_SW_TTBR0_PAN is not set
 # CONFIG_ARM_PSCI_CPUIDLE is not set
+# CONFIG_BLK_DEV_LOOP is not set
 # CONFIG_BLK_DEV_SD is not set
 CONFIG_BPF_JIT_ALWAYS_ON=y
 # CONFIG_COREDUMP is not set

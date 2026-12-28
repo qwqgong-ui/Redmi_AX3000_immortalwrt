@@ -1,0 +1,237 @@
+Subject: [PATCH] nss_core: account N2H status_sync packets by (interface, msg_type)
+
+N2H status/control sync messages (N2H_BUFFER_STATUS) can dominate host
+nss_queue0 interrupts, but production kernels without kallsyms/kprobes
+only expose an aggregate drv_rx_buffers_status_sync counter.
+
+Add a lock-free per-CPU open-addressed table (~3 KiB total on dual-core
+IPQ5018) updated from the N2H_BUFFER_STATUS dispatch path and expose a
+read-only debugfs summary at
+/sys/kernel/debug/qca-nss-drv/stats/status_sync_by_if sorted by packet
+count descending.
+
+--- a/nss_core.c
++++ b/nss_core.c
+@@ -1185,6 +1185,7 @@
+ 
+ 	case N2H_BUFFER_STATUS:
+ 		NSS_PKT_STATS_INC(&nss_ctx->nss_top->stats_drv[NSS_DRV_STATS_RX_STATUS]);
++		nss_drv_stats_record_status_sync_skb(nbuf);
+ 		nss_core_handle_nss_status_pkt(nss_ctx, nbuf);
+ 		dev_kfree_skb_any(nbuf);
+ 		break;
+--- a/nss_drv_stats.h
++++ b/nss_drv_stats.h
+@@ -76,6 +76,7 @@
+ };
+ 
+ extern void nss_drv_stats_dentry_create(void);
++extern void nss_drv_stats_record_status_sync_skb(const struct sk_buff *nbuf);
+ extern ssize_t nss_wt_stats_read(struct file *fp, char __user *ubuf, size_t sz, loff_t *ppos);
+ extern ssize_t nss_wt_stats_write(struct file *fp, const char __user *ubuf, size_t sz, loff_t *ppos);
+ #endif /* __NSS_DRV_STATS_H */
+--- a/nss_drv_stats.c
++++ b/nss_drv_stats.c
+@@ -17,10 +17,194 @@
+  **************************************************************************
+  */
+ 
++#include <linux/math64.h>
+ #include "nss_core.h"
+ #include "nss_drv_strings.h"
+ #include "nss_drv_stats.h"
+ 
++#define NSS_DRV_STATUS_SYNC_SLOTS 128
++
++struct nss_drv_status_sync_slot {
++	uint32_t key; /* ((nss_if + 1) << 16) | (msg_type & 0xffff); 0 = unused */
++	uint32_t reserved;
++	uint64_t pkts;
++	uint64_t bytes;
++};
++
++struct nss_drv_status_sync_cpu {
++	struct nss_drv_status_sync_slot slots[NSS_DRV_STATUS_SYNC_SLOTS];
++	uint64_t overflow_pkts;
++	uint64_t overflow_bytes;
++};
++
++static DEFINE_PER_CPU(struct nss_drv_status_sync_cpu, nss_drv_status_sync_stats);
++
++/*
++ * nss_drv_stats_record_status_sync()
++ *	Lock-free per-CPU accounting of N2H status_sync messages by (if, type).
++ */
++static void nss_drv_stats_record_status_sync(uint16_t nss_if, uint32_t msg_type, uint32_t buf_len)
++{
++	struct nss_drv_status_sync_cpu *st;
++	uint32_t key = (((uint32_t)nss_if + 1U) << 16) | (msg_type & 0xffffU);
++	uint32_t start = ((uint32_t)nss_if * 31U + msg_type) & (NSS_DRV_STATUS_SYNC_SLOTS - 1U);
++	uint32_t i;
++
++	st = get_cpu_ptr(&nss_drv_status_sync_stats);
++	for (i = 0; i < NSS_DRV_STATUS_SYNC_SLOTS; i++) {
++		struct nss_drv_status_sync_slot *slot = &st->slots[(start + i) & (NSS_DRV_STATUS_SYNC_SLOTS - 1U)];
++		uint32_t k = slot->key;
++
++		if (k == key) {
++			WRITE_ONCE(slot->pkts, slot->pkts + 1ULL);
++			WRITE_ONCE(slot->bytes, slot->bytes + buf_len);
++			put_cpu_ptr(&nss_drv_status_sync_stats);
++			return;
++		}
++		if (k == 0) {
++			WRITE_ONCE(slot->pkts, 1ULL);
++			WRITE_ONCE(slot->bytes, buf_len);
++			smp_wmb();
++			WRITE_ONCE(slot->key, key);
++			put_cpu_ptr(&nss_drv_status_sync_stats);
++			return;
++		}
++	}
++
++	WRITE_ONCE(st->overflow_pkts, st->overflow_pkts + 1ULL);
++	WRITE_ONCE(st->overflow_bytes, st->overflow_bytes + buf_len);
++	put_cpu_ptr(&nss_drv_status_sync_stats);
++}
++
++void nss_drv_stats_record_status_sync_skb(const struct sk_buff *nbuf)
++{
++	const struct nss_cmn_msg *ncm;
++	uint32_t buf_len;
++
++	if (unlikely(!nbuf))
++		return;
++	if (skb_shinfo(nbuf)->nr_frags > 0) {
++		ncm = (const struct nss_cmn_msg *)skb_frag_address(&skb_shinfo(nbuf)->frags[0]);
++		buf_len = skb_frag_size(&skb_shinfo(nbuf)->frags[0]);
++	} else {
++		ncm = (const struct nss_cmn_msg *)nbuf->data;
++		buf_len = nbuf->len;
++	}
++	if (unlikely(buf_len < sizeof(*ncm) || ncm->interface >= NSS_MAX_NET_INTERFACES))
++		return;
++	nss_drv_stats_record_status_sync((uint16_t)ncm->interface, ncm->type, buf_len);
++}
++
++/*
++ * nss_drv_status_sync_stats_read()
++ *	Aggregate per-CPU N2H status_sync counters sorted by packet count descending.
++ */
++static ssize_t nss_drv_status_sync_stats_read(struct file *fp, char __user *ubuf, size_t sz, loff_t *ppos)
++{
++	struct nss_drv_status_sync_slot *merged;
++	char *lbuf;
++	const size_t size_al = 8192;
++	size_t size_wr = 0;
++	uint32_t count = 0;
++	uint64_t total_pkts = 0, total_bytes = 0;
++	uint64_t ovf_pkts = 0, ovf_bytes = 0;
++	int cpu;
++	uint32_t i, j;
++	ssize_t bytes_read;
++
++	merged = kcalloc(NSS_DRV_STATUS_SYNC_SLOTS, sizeof(*merged), GFP_KERNEL);
++	if (unlikely(!merged))
++		return -ENOMEM;
++
++	lbuf = kzalloc(size_al, GFP_KERNEL);
++	if (unlikely(!lbuf)) {
++		kfree(merged);
++		return -ENOMEM;
++	}
++
++	for_each_possible_cpu(cpu) {
++		const struct nss_drv_status_sync_cpu *st = per_cpu_ptr(&nss_drv_status_sync_stats, cpu);
++
++		ovf_pkts += READ_ONCE(st->overflow_pkts);
++		ovf_bytes += READ_ONCE(st->overflow_bytes);
++		for (i = 0; i < NSS_DRV_STATUS_SYNC_SLOTS; i++) {
++			uint32_t key = READ_ONCE(st->slots[i].key);
++			uint64_t pkts, bytes;
++
++			if (!key)
++				continue;
++			smp_rmb();
++			pkts = READ_ONCE(st->slots[i].pkts);
++			bytes = READ_ONCE(st->slots[i].bytes);
++
++			for (j = 0; j < count; j++) {
++				if (merged[j].key == key) {
++					merged[j].pkts += pkts;
++					merged[j].bytes += bytes;
++					break;
++				}
++			}
++			if (j == count) {
++				if (count < NSS_DRV_STATUS_SYNC_SLOTS) {
++					merged[count].key = key;
++					merged[count].pkts = pkts;
++					merged[count].bytes = bytes;
++					count++;
++				} else {
++					ovf_pkts += pkts;
++					ovf_bytes += bytes;
++				}
++			}
++		}
++	}
++
++	for (i = 1; i < count; i++) {
++		struct nss_drv_status_sync_slot cur = merged[i];
++		j = i;
++		while (j > 0 && merged[j - 1].pkts < cur.pkts) {
++			merged[j] = merged[j - 1];
++			j--;
++		}
++		merged[j] = cur;
++	}
++
++	for (i = 0; i < count; i++) {
++		uint16_t nss_if = (uint16_t)((merged[i].key >> 16) - 1U);
++		uint32_t msg_type = merged[i].key & 0xffffU;
++		uint64_t avg = merged[i].pkts ? div64_u64(merged[i].bytes, merged[i].pkts) : 0;
++
++		total_pkts += merged[i].pkts;
++		total_bytes += merged[i].bytes;
++		size_wr += scnprintf(lbuf + size_wr, size_al - size_wr,
++				     "if=%u type=%u pkts=%llu bytes=%llu avg=%llu\n",
++				     nss_if, msg_type,
++				     (unsigned long long)merged[i].pkts,
++				     (unsigned long long)merged[i].bytes,
++				     (unsigned long long)avg);
++	}
++
++	total_pkts += ovf_pkts;
++	total_bytes += ovf_bytes;
++	size_wr += scnprintf(lbuf + size_wr, size_al - size_wr,
++			     "total pkts=%llu bytes=%llu overflow_pkts=%llu overflow_bytes=%llu\n",
++			     (unsigned long long)total_pkts,
++			     (unsigned long long)total_bytes,
++			     (unsigned long long)ovf_pkts,
++			     (unsigned long long)ovf_bytes);
++
++	bytes_read = simple_read_from_buffer(ubuf, sz, ppos, lbuf, size_wr);
++	kfree(lbuf);
++	kfree(merged);
++
++	return bytes_read;
++}
++
++static const struct file_operations nss_drv_status_sync_stats_ops = {
++	.open = simple_open,
++	.read = nss_drv_status_sync_stats_read,
++	.llseek = default_llseek,
++};
++
+ /*
+  * nss_drv_stats_read()
+  *	Read HLOS driver stats.
+@@ -109,6 +293,7 @@
+ void nss_drv_stats_dentry_create(void)
+ {
+ 	nss_stats_create_dentry("drv", &nss_drv_stats_ops);
++	nss_stats_create_dentry("status_sync_by_if", &nss_drv_status_sync_stats_ops);
+ }
+ 
+ /*

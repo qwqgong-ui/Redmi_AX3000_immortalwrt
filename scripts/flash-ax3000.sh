@@ -103,7 +103,7 @@ if rssh '[ -x /opt/c123/c123 ]'; then
 	HAD_C123=1
 	log "Backing up /opt/c123 (excluded from sysupgrade.conf to prevent /tmp OOM)..."
 	rssh 'tar -cf - /opt/c123' > "$BACKUP_DIR/opt-c123.tar"
-	tar -tf "$BACKUP_DIR/opt-c123.tar" | grep -Eq '(^|/)opt/c123/c123$' || die "opt-c123.tar integrity check failed: missing opt/c123/c123"
+	tar -tf "$BACKUP_DIR/opt-c123.tar" | awk '/(^|\/)opt\/c123\/c123$/ {found=1} END {exit !found}' || die "opt-c123.tar integrity check failed: missing opt/c123/c123"
 	log "Verified opt-c123.tar ($(du -h "$BACKUP_DIR/opt-c123.tar" | awk '{print $1}'))"
 else
 	log "Notice: /opt/c123/c123 not present on router; skipping /opt/c123 backup"
@@ -183,17 +183,17 @@ if [ "$HAD_C123" -eq 1 ]; then
 	log "c123 restored, verified, and listening on TCP+UDP :17894/17895."
 fi
 
-log "Waiting for phy1-sta0, qca-dwmac-nss (eth1), and qca-dsa-nss readiness..."
+log "Waiting for phy1-sta0, qca-dwmac-nss (eth1), qca-dsa-nss, and jailed dnsmasq/ntpd readiness..."
 NET_READY=0
 for _ in $(seq 1 45); do
-	if rssh 'iw dev phy1-sta0 link 2>/dev/null | grep -q "^Connected to" && grep -q "dev=eth1 fw_link=up" /sys/kernel/debug/qca-dwmac-nss/status 2>/dev/null && [ "$(cat /sys/module/qca_dsa_nss/parameters/ready 2>/dev/null)" = "Y" ]'; then
+	if rssh 'iw dev phy1-sta0 link 2>/dev/null | grep -q "^Connected to" && grep -q "dev=eth1 fw_link=up" /sys/kernel/debug/qca-dwmac-nss/status 2>/dev/null && [ "$(cat /sys/module/qca_dsa_nss/parameters/ready 2>/dev/null)" = "Y" ] && pidof dnsmasq >/dev/null 2>&1 && netstat -lnu 2>/dev/null | awk "\$4 ~ /:67\$/ {found=1} END {exit !found}"'; then
 		NET_READY=1
 		break
 	fi
 	sleep 1
 done
-[ "$NET_READY" -eq 1 ] || die "Timed out waiting for phy1-sta0 + eth1 fw_link=up + qca-dsa-nss ready=Y"
-log "Data plane ready (phy1-sta0 connected, eth1 fw_link=up, qca-dsa-nss ready=Y)."
+[ "$NET_READY" -eq 1 ] || die "Timed out waiting for phy1-sta0 + eth1 fw_link=up + qca-dsa-nss ready=Y + dnsmasq UDP:67"
+log "Data plane and LAN DHCP ready (phy1-sta0 connected, eth1 fw_link=up, qca-dsa-nss ready=Y, dnsmasq UDP:67)."
 
 if [ "$SKIP_VERIFY" -eq 0 ]; then
 	log "Running live strict hard-gate verification..."

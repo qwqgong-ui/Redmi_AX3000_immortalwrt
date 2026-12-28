@@ -173,10 +173,11 @@ def test_profile_and_kconfig_merge():
             "CONFIG_KERNEL_ZRAM_BACKEND_ZSTD=y",
             "CONFIG_KERNEL_ZRAM_DEF_COMP_ZSTD=y",
             "# CONFIG_KERNEL_ZRAM_DEF_COMP_LZORLE is not set",
-            # Runtime essentials verified against live router / procd / c123 / NSS multicast:
+            # Runtime essentials verified against live router / procd / ujail / c123 / NSS multicast:
             "CONFIG_KERNEL_IO_URING=y",
             "CONFIG_KERNEL_AIO=y",
             "CONFIG_KERNEL_NAMESPACES=y",
+            "CONFIG_KERNEL_IPC_NS=y",
             "CONFIG_KERNEL_SECCOMP=y",
             "CONFIG_KERNEL_IP_MROUTE=y",
             "CONFIG_KERNEL_IPV6_MROUTE=y",
@@ -255,8 +256,12 @@ def test_profile_and_kconfig_merge():
         "# CONFIG_ARM64_PTR_AUTH_KERNEL is not set",
         "# CONFIG_ARM64_SVE is not set",
         "# CONFIG_ARM64_SW_TTBR0_PAN is not set",
-        "CONFIG_BLK_DEV_LOOP=y",
+        "# CONFIG_BLK_DEV_LOOP is not set",
         "CONFIG_BPF_JIT_ALWAYS_ON=y",
+        "CONFIG_ETHTOOL_NETLINK=y",
+        "CONFIG_SYSVIPC=y",
+        "CONFIG_SYSVIPC_SYSCTL=y",
+        "CONFIG_IPC_NS=y",
         "# CONFIG_UNMAP_KERNEL_AT_EL0 is not set",
         "# CONFIG_COREDUMP is not set",
         "# CONFIG_DEVMEM is not set",
@@ -365,7 +370,9 @@ def test_profile_and_kconfig_merge():
     }
     missing = expected_present - lines
     assert not missing, f"Unexpected ipq50xx merged kconfig lines missing: {sorted(missing)}"
-    assert "# CONFIG_BLK_DEV_LOOP is not set" not in lines
+    assert "CONFIG_BLK_DEV_LOOP=y" not in lines
+    assert "CONFIG_SYSVIPC=y" in lines
+    assert "CONFIG_IPC_NS=y" in lines
     assert "CONFIG_HZ_100=y" not in lines
     assert "CONFIG_HZ_250=y" not in lines
     assert "CONFIG_PREEMPT_NONE=y" not in lines
@@ -383,7 +390,11 @@ def test_profile_and_kconfig_merge():
     assert "CONFIG_BPF_JIT_ALWAYS_ON=y" in ipq50xx_lines
     assert "# CONFIG_SCHED_MC is not set" not in ipq50xx_lines
     assert "# CONFIG_SCHED_SMT is not set" in ipq50xx_lines
-    assert "# CONFIG_BLK_DEV_LOOP is not set" not in ipq50xx_kcfg
+    assert "# CONFIG_BLK_DEV_LOOP is not set" in ipq50xx_lines
+    assert "# CONFIG_SYSVIPC is not set" not in ipq50xx_lines
+    assert "# CONFIG_SYSVIPC_SYSCTL is not set" not in ipq50xx_lines
+    assert "# CONFIG_IPC_NS is not set" not in ipq50xx_lines
+    assert "# CONFIG_ETHTOOL_NETLINK is not set" not in ipq50xx_lines
     assert "CONFIG_ZRAM_MULTI_COMP=y" not in ipq50xx_lines
     assert {
         "CONFIG_HZ=1000",
@@ -672,8 +683,9 @@ def test_nss_wifi_rps_and_ecm_ipv6_defaults():
     assert "option n2h_gro_flush_timeout '0'" in nss_cfg
     assert "option n2h_napi_defer_hard_irqs '0'" in nss_cfg
     assert "option n2h_mitigation_core0 '0'" in nss_cfg
+    assert "option dhcp_arp_guard '1'" in nss_cfg
     ecm_cfg = (ROOT / "package/kernel/qca-nss-ecm/files/ecm.config").read_text()
-    assert "option ipv6_enabled '1'" in ecm_cfg
+    assert "option ipv6_enabled 'auto'" in ecm_cfg
     assert "option dscp_classifier '1'" in ecm_cfg
 
     nss_init_path = ROOT / "package/network/services/nss-wifi/files/nss-wifi.init"
@@ -751,9 +763,15 @@ def test_nss_wifi_rps_and_ecm_ipv6_defaults():
             assert (n2h / "mitigation_core0").read_text().strip() == exp_mit, (board, mit_arg)
             assert (rps / "pri_map").read_text().strip() == exp_pri, (board, cpu1_online, pri_arg)
 
-    # Verify ECM honors ipv6_enabled default=1 and explicit ipv6_enabled=0.
+    # Verify ECM honors ipv6_enabled default=auto (off on IPv4-only, on with global IPv6) and explicit 0/1 overrides.
     raw_ecm = ecm_init_path.read_text()
-    for uci_ipv6, expected_v6_stop in ((None, "0"), ("1", "0"), ("0", "1")):
+    for uci_ipv6, has_v6, expected_v6_stop in (
+        (None, False, "1"),
+        ("auto", False, "1"),
+        ("auto", True, "0"),
+        ("1", False, "0"),
+        ("0", True, "1"),
+    ):
         with tempfile.TemporaryDirectory(prefix="ecm-v6-test-") as tmp:
             base = Path(tmp)
             sys_dir = base / "sys"
@@ -779,7 +797,8 @@ def test_nss_wifi_rps_and_ecm_ipv6_defaults():
             text = text.replace("/var/run/ecm", str(base / "state"))
             prelude = r'''
 config_load() { :; }
-config_get_bool() {
+config_get_bool() { eval "$1=\"\$4\""; }
+config_get() {
     local var="$1" opt="$3" def="$4" val=""
     if [ "$opt" = ipv6_enabled ] && [ -n "$UCI_IPV6" ]; then
         val="$UCI_IPV6"
@@ -788,19 +807,28 @@ config_get_bool() {
     fi
     eval "$var=\"\$val\""
 }
-config_get() { eval "$1=\"\$4\""; }
+ip() {
+    if [ "$HAS_V6" = 1 ]; then
+        echo "default via fe80::1 dev wan"
+    fi
+}
 logger() { :; }
 uci() { echo 0; }
 modprobe() { :; }
 insmod() { mkdir -p "$SYS/module/ecm"; }
 rmmod() { rm -rf "$SYS/module/ecm"; }
 '''
-            env = dict(os.environ, SYS=str(sys_dir), UCI_IPV6="" if uci_ipv6 is None else uci_ipv6)
+            env = dict(
+                os.environ,
+                SYS=str(sys_dir),
+                UCI_IPV6="" if uci_ipv6 is None else uci_ipv6,
+                HAS_V6="1" if has_v6 else "0",
+            )
             res = subprocess.run(["sh"], input=prelude + text + "\nstart_service\n", text=True, env=env, capture_output=True)
-            assert res.returncode == 0, (uci_ipv6, res.stderr)
-            assert (dbg / "front_end_ipv4_stop").read_text().strip() == "0", uci_ipv6
-            assert (dbg / "front_end_ipv6_stop").read_text().strip() == expected_v6_stop, uci_ipv6
-    print("PASS nss-wifi RPS bitmap=3 & ECM IPv6 default=1 (with UCI override and invalid-input guards)")
+            assert res.returncode == 0, (uci_ipv6, has_v6, res.stderr)
+            assert (dbg / "front_end_ipv4_stop").read_text().strip() == "0", (uci_ipv6, has_v6)
+            assert (dbg / "front_end_ipv6_stop").read_text().strip() == expected_v6_stop, (uci_ipv6, has_v6)
+    print("PASS nss-wifi RPS bitmap=3 & ECM IPv6 auto/0/1 (with UCI override and invalid-input guards)")
 
 
 def test_ath11k_skip_empty_threaded_napi_patch():
@@ -1079,7 +1107,11 @@ def test_sysctl_conf_syntax():
         min_budget_usecs,
     )
     assert values["net.netfilter.nf_conntrack_acct"] == "0"
+    assert values["net.netfilter.nf_conntrack_buckets"] == "2048"
+    assert int(values["net.netfilter.nf_conntrack_buckets"]) % 512 == 0
+    assert values["net.netfilter.nf_conntrack_tcp_be_liberal"] == "1"
     assert values["net.netfilter.nf_conntrack_tcp_timeout_established"] == "1800"
+    assert values["net.netfilter.nf_conntrack_tcp_timeout_syn_sent"] == "30"
     assert values["net.netfilter.nf_conntrack_udp_timeout"] == "30"
     assert values["net.netfilter.nf_conntrack_udp_timeout_stream"] == "60"
     assert int(values["net.core.rmem_default"]) <= int(values["net.core.rmem_max"])
@@ -1278,6 +1310,14 @@ def test_sqm_and_module_trim():
         ("package/kernel/linux/modules/netfilter.mk", "KernelPackage/nft-offload", "AutoProbe,nf_flow_table_inet"),
         ("package/kernel/linux/modules/netfilter.mk", "KernelPackage/nf-conntrack-netlink", "AutoProbe,nf_conntrack_netlink"),
         ("package/kernel/linux/modules/netfilter.mk", "KernelPackage/nf-log", "AutoProbe,$(notdir $(NF_LOG-m))"),
+        ("package/kernel/linux/modules/netfilter.mk", "KernelPackage/nf-tproxy", "AutoProbe,$(notdir $(NF_TPROXY-m))"),
+        ("package/kernel/linux/modules/netfilter.mk", "KernelPackage/nft-tproxy", "AutoProbe,$(notdir $(NFT_TPROXY-m))"),
+        ("package/kernel/linux/modules/crypto.mk", "KernelPackage/crypto-michael-mic", "AutoLoad,09,michael_mic"),
+        ("package/kernel/linux/modules/crypto.mk", "KernelPackage/crypto-rng", "AutoLoad,09,drbg"),
+        ("package/kernel/linux/modules/crypto.mk", "KernelPackage/crypto-geniv", "AutoLoad,09,geniv"),
+        ("package/kernel/linux/modules/crypto.mk", "KernelPackage/crypto-seqiv", "AutoLoad,09,seqiv"),
+        ("package/kernel/linux/modules/crypto.mk", "KernelPackage/crypto-sha3", "AutoLoad,09,sha3_generic"),
+        ("package/kernel/linux/modules/crypto.mk", "KernelPackage/crypto-sha512", "AutoLoad,09,sha512"),
         ("package/kernel/linux/modules/netsupport.mk", "KernelPackage/sched-core", "AutoLoad,70, $(SCHED_MODULES_CORE)"),
         ("package/kernel/linux/modules/netsupport.mk", "KernelPackage/ppp", "AutoProbe,ppp_async"),
         ("package/kernel/linux/modules/netsupport.mk", "KernelPackage/mppe", "AutoProbe,ppp_mppe"),
@@ -1310,14 +1350,14 @@ def test_sqm_and_module_trim():
             "netfilter/nf_tables netfilter/nft_ct netfilter/nft_hash netfilter/nft_limit netfilter/nft_log "
             "netfilter/nft_numgen netfilter/nft_quota netfilter/nft_redir netfilter/nft_reject "
             "ipv4/netfilter/nft_reject_ipv4 ipv6/netfilter/nft_reject_ipv6 netfilter/nft_reject_inet",
-            ["nf_tables", "nft_ct", "nft_limit", "nft_redir", "nft_reject", "nft_reject_inet"],
-            ["nft_hash", "nft_log", "nft_numgen", "nft_quota", "nft_reject_ipv4", "nft_reject_ipv6"],
+            ["nf_tables", "nft_ct", "nft_limit", "nft_reject", "nft_reject_inet"],
+            ["nft_hash", "nft_log", "nft_numgen", "nft_quota", "nft_redir", "nft_reject_ipv4", "nft_reject_ipv6"],
         ),
         (
             "KernelPackage/nft-nat",
             "netfilter/nft_nat netfilter/nft_chain_nat netfilter/nft_masq",
-            ["nft_chain_nat", "nft_masq"],
-            ["nft_nat"],
+            ["nft_chain_nat"],
+            ["nft_nat", "nft_masq"],
         ),
     ):
         st = nf_mk.index(f"define {pkg}\n")
@@ -3189,6 +3229,279 @@ int main(void) {
     print("PASS Phase 2 optimizations: qca_dwmac_nss TX queue pairing (ASan/UBSan), ath11k 999-9989 IRQ/NAPI/SSR balance (ASan/UBSan), nss_qdisc 0067, ucode watchers, flash/verify scripts")
 
 
+def test_phase3_optimizations():
+    # 1. qca-nss-drv 0227: per-CPU status_sync_by_if table + overflow + merge/sort under ASan/UBSan.
+    p227 = ROOT / "package/kernel/qca-nss-drv/patches/0227-nss_core-account-status-sync-by-interface.patch"
+    assert p227.exists()
+    p227_txt = p227.read_text()
+    for tok in (
+        "nss_drv_stats_record_status_sync_skb(nbuf);",
+        'nss_stats_create_dentry("status_sync_by_if", &nss_drv_status_sync_stats_ops);',
+        "DEFINE_PER_CPU(struct nss_drv_status_sync_cpu, nss_drv_status_sync_stats);",
+        "smp_wmb();",
+        "smp_rmb();",
+    ):
+        assert tok in p227_txt, tok
+
+    with tempfile.TemporaryDirectory(prefix="nss-0227-test-") as tmp:
+        csrc = Path(tmp) / "test_0227.c"
+        cexe = Path(tmp) / "test_0227"
+        csrc.write_text(r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define NSS_DRV_STATUS_SYNC_SLOTS 128
+struct slot { uint32_t key, reserved; uint64_t pkts, bytes; };
+struct cpu_st { struct slot slots[NSS_DRV_STATUS_SYNC_SLOTS]; uint64_t ovf_pkts, ovf_bytes; };
+static struct cpu_st cpus[2];
+
+static void record(int cpu, uint16_t nss_if, uint32_t msg_type, uint32_t len) {
+    struct cpu_st *st = &cpus[cpu];
+    uint32_t key = (((uint32_t)nss_if + 1U) << 16) | (msg_type & 0xffffU);
+    uint32_t start = ((uint32_t)nss_if * 31U + msg_type) & (NSS_DRV_STATUS_SYNC_SLOTS - 1U);
+    for (uint32_t i = 0; i < NSS_DRV_STATUS_SYNC_SLOTS; i++) {
+        struct slot *s = &st->slots[(start + i) & (NSS_DRV_STATUS_SYNC_SLOTS - 1U)];
+        if (s->key == key) { s->pkts++; s->bytes += len; return; }
+        if (s->key == 0) { s->pkts = 1; s->bytes = len; s->key = key; return; }
+    }
+    st->ovf_pkts++; st->ovf_bytes += len;
+}
+
+int main(void) {
+    memset(cpus, 0, sizeof(cpus));
+    for (int i = 0; i < 100; i++) record(0, 12, 5, 720);
+    for (int i = 0; i < 50; i++) record(1, 12, 5, 740);
+    for (int i = 0; i < 30; i++) record(0, 0, 0, 128);
+    /* Fill remaining slots on CPU0 + force overflow */
+    for (uint32_t t = 1; t <= 134; t++) record(0, 200, t, 64);
+
+    struct slot merged[NSS_DRV_STATUS_SYNC_SLOTS] = {0};
+    uint32_t count = 0;
+    uint64_t ovf_p = 0, ovf_b = 0;
+    for (int c = 0; c < 2; c++) {
+        ovf_p += cpus[c].ovf_pkts;
+        ovf_b += cpus[c].ovf_bytes;
+        for (uint32_t i = 0; i < NSS_DRV_STATUS_SYNC_SLOTS; i++) {
+            uint32_t key = cpus[c].slots[i].key;
+            if (!key) continue;
+            uint32_t j;
+            for (j = 0; j < count; j++) {
+                if (merged[j].key == key) {
+                    merged[j].pkts += cpus[c].slots[i].pkts;
+                    merged[j].bytes += cpus[c].slots[i].bytes;
+                    break;
+                }
+            }
+            if (j == count) {
+                if (count < NSS_DRV_STATUS_SYNC_SLOTS) merged[count++] = cpus[c].slots[i];
+                else { ovf_p += cpus[c].slots[i].pkts; ovf_b += cpus[c].slots[i].bytes; }
+            }
+        }
+    }
+    for (uint32_t i = 1; i < count; i++) {
+        struct slot cur = merged[i];
+        uint32_t j = i;
+        while (j > 0 && merged[j - 1].pkts < cur.pkts) { merged[j] = merged[j - 1]; j--; }
+        merged[j] = cur;
+    }
+    assert(count == 128);
+    assert(((merged[0].key >> 16) - 1U) == 12 && (merged[0].key & 0xffffU) == 5);
+    assert(merged[0].pkts == 150 && merged[0].bytes == 100 * 720 + 50 * 740);
+    assert(((merged[1].key >> 16) - 1U) == 0 && (merged[1].key & 0xffffU) == 0 && merged[1].pkts == 30);
+    assert(ovf_p == 8 && ovf_b == 8 * 64);
+    return 0;
+}
+''')
+        subprocess.run(["cc", "-std=gnu11", "-Wall", "-Werror", "-fsanitize=address,undefined", str(csrc), "-o", str(cexe)], check=True)
+        subprocess.run([str(cexe)], check=True)
+
+    # 2. qca-nss-ecm 0084: runtime-tunable stats_sync_period_ms (1000..15000, default 8000) & non-blocking wait.
+    p84 = ROOT / "package/kernel/qca-nss-ecm/patches/0084-ecm-tunable-nss-stats-sync-period.patch"
+    assert p84.exists()
+    p84_txt = p84.read_text()
+    for tok in (
+        "ECM_NSS_STATS_SYNC_PERIOD_MIN_MS 1000U",
+        "ECM_NSS_STATS_SYNC_PERIOD_MAX_MS 15000U",
+        "ECM_NSS_STATS_SYNC_PERIOD_DEFAULT_MS 8000U",
+        "module_param_cb(stats_sync_period_ms,",
+        "ECM_NSS_IPV4_STATS_SYNC_PERIOD ecm_nss_stats_sync_period_jiffies()",
+        "ECM_NSS_IPV6_STATS_SYNC_PERIOD ecm_nss_stats_sync_period_jiffies()",
+        "queue_delayed_work(ecm_nss_ipv4_workqueue, &ecm_nss_ipv4_work,",
+        "queue_delayed_work(ecm_nss_ipv6_workqueue, &ecm_nss_ipv6_work,",
+    ):
+        assert tok in p84_txt, tok
+
+    # 3. udhcpc-arp-guard.c: ASan/UBSan tests for RFC 5227 probe, conflict detection, DUID cid parse, RFC 2131 DHCPDECLINE.
+    guard_c = ROOT / "package/network/services/nss-wifi/files/udhcpc-arp-guard.c"
+    guard_sh = ROOT / "package/network/services/nss-wifi/files/10-udhcpc-arp-guard"
+    assert guard_c.exists() and guard_sh.exists()
+    subprocess.run(["sh", "-n", str(guard_sh)], check=True)
+    with tempfile.TemporaryDirectory(prefix="arp-guard-test-") as tmp:
+        csrc = Path(tmp) / "test_guard.c"
+        cexe = Path(tmp) / "test_guard"
+        csrc.write_text(
+            f'#define UDHCPC_ARP_GUARD_TEST\n#include "{guard_c}"\n'
+            + r'''
+#include <assert.h>
+int main(void) {
+    const uint8_t own_mac[6] = { 0x44, 0xdf, 0x65, 0xb0, 0x63, 0x22 };
+    const uint8_t peer_mac[6] = { 0xf2, 0x2a, 0x7d, 0xac, 0x03, 0xe1 };
+    const uint8_t zero_mac[6] = { 0 };
+    uint32_t target_ip = inet_addr("192.168.15.15");
+    uint32_t other_ip = inet_addr("192.168.15.23");
+    uint32_t server_ip = inet_addr("192.168.15.1");
+
+    /* 1. RFC 5227 ARP Probe frame layout */
+    uint8_t probe[ARP_FRAME_LEN];
+    assert(build_arp_probe_frame(probe, sizeof(probe), own_mac, target_ip) == ARP_FRAME_LEN);
+    assert(read_be16(probe + 12) == ETH_P_ARP && read_be16(probe + 20) == ARP_OP_REQUEST);
+    assert(memcmp(probe + 22, own_mac, 6) == 0);
+    assert(probe[28] == 0 && probe[29] == 0 && probe[30] == 0 && probe[31] == 0);
+    assert(memcmp(probe + 32, zero_mac, 6) == 0);
+    assert(memcmp(probe + 38, &target_ip, 4) == 0);
+
+    /* 2. Conflict detection rules */
+    uint8_t cmac[6] = { 0 };
+    assert(!arp_frame_is_conflict(probe, sizeof(probe), own_mac, target_ip, cmac)); /* own MAC ignored */
+
+    uint8_t reply[ARP_FRAME_LEN];
+    memcpy(reply, probe, sizeof(reply));
+    write_be16(reply + 20, ARP_OP_REPLY);
+    memcpy(reply + 22, peer_mac, 6);
+    memcpy(reply + 28, &target_ip, 4);
+    assert(arp_frame_is_conflict(reply, sizeof(reply), own_mac, target_ip, cmac));
+    assert(memcmp(cmac, peer_mac, 6) == 0);
+
+    /* Unrelated IP reply must NOT trigger conflict */
+    memcpy(reply + 28, &other_ip, 4);
+    assert(!arp_frame_is_conflict(reply, sizeof(reply), own_mac, target_ip, cmac));
+
+    /* Zero sender MAC ignored */
+    memcpy(reply + 22, zero_mac, 6);
+    memcpy(reply + 28, &target_ip, 4);
+    assert(!arp_frame_is_conflict(reply, sizeof(reply), own_mac, target_ip, cmac));
+
+    /* Simultaneous RFC 5227 probe from another host (op=1, spa=0, tpa=target) */
+    uint8_t peer_probe[ARP_FRAME_LEN];
+    assert(build_arp_probe_frame(peer_probe, sizeof(peer_probe), peer_mac, target_ip) == ARP_FRAME_LEN);
+    memset(cmac, 0, sizeof(cmac));
+    assert(arp_frame_is_conflict(peer_probe, sizeof(peer_probe), own_mac, target_ip, cmac));
+    assert(memcmp(cmac, peer_mac, 6) == 0);
+
+    /* 3. Parse netifd RFC 4361 DUID Client-ID from /proc/<pid>/cmdline */
+    const char cmdline[] =
+        "udhcpc\0-p\0/var/run/udhcpc-phy1-sta0.pid\0-i\0phy1-sta0\0"
+        "-x\0" "0x3d:ff0d587fea000416dca55606e949d583ecf2590791744b\0-R\0";
+    uint8_t cid[DHCP_MAX_CID_LEN];
+    int cid_len = parse_client_id_from_cmdline(cmdline, sizeof(cmdline) - 1, cid, sizeof(cid));
+    assert(cid_len == 23 && cid[0] == 0xff && cid[1] == 0x0d && cid[22] == 0x4b);
+
+    const char cmdline_no_cid[] = "udhcpc\0-i\0phy1-sta0\0";
+    assert(parse_client_id_from_cmdline(cmdline_no_cid, sizeof(cmdline_no_cid) - 1, cid, sizeof(cid)) == 0);
+
+    /* 4. RFC 2131 DHCPDECLINE frame with DUID + fallback MAC client-id */
+    uint8_t decl[512];
+    size_t dlen = build_dhcp_decline_frame(decl, sizeof(decl), own_mac, target_ip, server_ip, cid, (size_t)cid_len, 0x12345678U);
+    assert(dlen >= 14 + 20 + 8 + DHCP_MIN_PAYLOAD);
+    assert(read_be16(decl + 12) == ETH_P_IP);
+    assert(ipv4_checksum(decl + 14, 20) == 0);
+    assert(read_be16(decl + 34) == 68 && read_be16(decl + 36) == 67);
+    const uint8_t *opts = decl + 14 + 20 + 8 + 240;
+    assert(opts[0] == 53 && opts[1] == 1 && opts[2] == 4);
+    assert(opts[3] == 50 && opts[4] == 4 && memcmp(opts + 5, &target_ip, 4) == 0);
+    assert(opts[9] == 54 && opts[10] == 4 && memcmp(opts + 11, &server_ip, 4) == 0);
+    assert(opts[15] == 61 && opts[16] == 23 && memcmp(opts + 17, cid, 23) == 0);
+    assert(opts[40] == 255);
+
+    size_t dlen_fb = build_dhcp_decline_frame(decl, sizeof(decl), own_mac, target_ip, server_ip, NULL, 0, 0x87654321U);
+    assert(dlen_fb >= 14 + 20 + 8 + DHCP_MIN_PAYLOAD);
+    assert(opts[15] == 61 && opts[16] == 7 && opts[17] == 1 && memcmp(opts + 18, own_mac, 6) == 0);
+    return 0;
+}
+'''
+        )
+        subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", str(csrc), "-o", str(cexe)], check=True)
+        subprocess.run([str(cexe)], check=True)
+
+        # 4. Test 10-udhcpc-arp-guard hook retry limit (max 3/120s), clean reset, and UCI toggle.
+        base = Path(tmp) / "hook"
+        var_run = base / "var/run"
+        proc_dir = base / "proc"
+        bin_dir = base / "bin"
+        var_run.mkdir(parents=True)
+        (proc_dir / "4242").mkdir(parents=True)
+        bin_dir.mkdir(parents=True)
+        (proc_dir / "uptime").write_text("1000.50 2000.00\n")
+        (proc_dir / "4242/comm").write_text("udhcpc\n")
+        (var_run / "udhcpc-phy1-sta0.pid").write_text("4242\n")
+        log_file = base / "calls.log"
+        stub_guard = bin_dir / "udhcpc-arp-guard"
+        stub_guard.write_text(
+            f"#!/bin/sh\n"
+            f"echo \"$*\" >> '{log_file}'\n"
+            f"if [ \"$1\" = probe ]; then\n"
+            f"  if [ \"${{STUB_CONFLICT:-0}}\" = 1 ]; then echo f2:2a:7d:ac:03:e1; exit 10; fi\n"
+            f"  exit 0\n"
+            f"fi\n"
+            f"exit 0\n"
+        )
+        stub_guard.chmod(0o755)
+
+        raw_hook = guard_sh.read_text()
+        hook_test = raw_hook.replace("/usr/sbin/udhcpc-arp-guard", str(stub_guard))
+        hook_test = hook_test.replace("/var/run/", str(var_run) + "/")
+        hook_test = hook_test.replace("/proc/", str(proc_dir) + "/")
+        hook_test = hook_test.replace("sleep 1; kill -USR1", "echo KILL_USR1 >> '" + str(log_file) + "' ; :")
+
+        def run_hook(action, conflict=0, enabled="1"):
+            script = (
+                f"uci() {{ echo '{enabled}'; }}\n"
+                f"logger() {{ echo \"LOG: $*\" >> '{log_file}'; }}\n"
+                f"interface=phy1-sta0 ip=192.168.15.15 serverid=192.168.15.1\n"
+                f"run_one() {{\n{hook_test}\n}}\n"
+                f"run_one '{action}'\n"
+                f"wait\n"
+            )
+            env = dict(os.environ, STUB_CONFLICT=str(conflict))
+            res = subprocess.run(["sh"], input=script, text=True, env=env, capture_output=True)
+            assert res.returncode == 0, res.stderr
+
+        # Disabled via UCI -> zero calls
+        run_hook("bound", conflict=1, enabled="0")
+        assert not log_file.exists()
+
+        # Non-bound/renew -> zero calls
+        run_hook("deconfig", conflict=1, enabled="1")
+        assert not log_file.exists()
+
+        # 3 conflicts trigger 3 declines + 3 SIGUSR1; 4th is rate-limited
+        for _ in range(4):
+            run_hook("bound", conflict=1, enabled="1")
+        lines_log = log_file.read_text().splitlines()
+        declines = [l for l in lines_log if l.startswith("decline ")]
+        kills = [l for l in lines_log if l == "KILL_USR1"]
+        assert len(declines) == 3 and len(kills) == 3, lines_log
+        assert any("retry limit (3/120s) reached" in l for l in lines_log), lines_log
+
+        # After 120s window expires, clean lease resets state
+        (proc_dir / "uptime").write_text("1125.00 2200.00\n")
+        run_hook("renew", conflict=0, enabled="1")
+        assert not (var_run / "udhcpc-arp-guard.phy1-sta0.state").exists()
+
+    # 5. fullconenat-nft 012: 1*HZ grace period preventing SMP unconfirmed-tuple eviction race.
+    fc_patch = ROOT / "package/network/utils/fullconenat-nft/patches/012-fix-unconfirmed-tuple-race.patch"
+    assert fc_patch.exists()
+    fc_txt = fc_patch.read_text()
+    assert fc_txt.count("item->created = jiffies;") == 2
+    assert fc_txt.count("if (time_before(jiffies, original_tuple_item->created + HZ))") == 2
+    assert "#include <linux/jiffies.h>" in fc_txt
+
+    print("PASS Phase 3 optimizations: qca-nss-drv 0227 (ASan/UBSan), qca-nss-ecm 0084 (8000ms tunable + non-blocking), udhcpc-arp-guard (ASan/UBSan + hook rate-limit), fullconenat-nft 012 SMP race guard")
+
+
 if __name__ == "__main__":
     test_ecm_256m_profile_makefile()
     test_profile_and_kconfig_merge()
@@ -3211,3 +3524,4 @@ if __name__ == "__main__":
     test_ax3000_lan_rtt_optimizations()
     test_nss_freq_on_demand_and_ecm_sync_period()
     test_phase2_optimizations()
+    test_phase3_optimizations()

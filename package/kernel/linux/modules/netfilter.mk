@@ -207,7 +207,7 @@ define KernelPackage/nf-tproxy
   TITLE:=Netfilter tproxy support
   KCONFIG:= $(KCONFIG_NF_TPROXY)
   FILES:=$(foreach mod,$(NF_TPROXY-m),$(LINUX_DIR)/net/$(mod).ko)
-  AUTOLOAD:=$(call AutoProbe,$(notdir $(NF_TPROXY-m)))
+  # Loaded on demand as a dependency of nft_tproxy / xt_TPROXY.
 endef
 
 $(eval $(call KernelPackage,nf-tproxy))
@@ -1287,7 +1287,7 @@ define KernelPackage/nft-core
   DEPENDS:=+kmod-nfnetlink +kmod-nf-reject +IPV6:kmod-nf-reject6 +kmod-nf-nat +kmod-nf-log
   FILES:=$(foreach mod,$(NFT_CORE-m),$(LINUX_DIR)/net/$(mod).ko)
   # Idle nft expression/object modules load on demand via nft-expr-* / nft-obj-* aliases.
-  AUTOLOAD:=$(call AutoProbe,$(filter-out nft_hash nft_log nft_numgen nft_quota nft_reject_ipv4 nft_reject_ipv6,$(notdir $(NFT_CORE-m))))
+  AUTOLOAD:=$(call AutoProbe,$(filter-out nft_hash nft_log nft_numgen nft_quota nft_redir nft_reject_ipv4 nft_reject_ipv6,$(notdir $(NFT_CORE-m))))
   KCONFIG:= \
 	CONFIG_NFT_COMPAT=n \
 	CONFIG_NFT_QUEUE=n \
@@ -1347,8 +1347,8 @@ define KernelPackage/nft-nat
   TITLE:=Netfilter nf_tables NAT support
   DEPENDS:=+kmod-nft-core +kmod-nf-nat
   FILES:=$(foreach mod,$(NFT_NAT-m),$(LINUX_DIR)/net/$(mod).ko)
-  # nft_nat loads on demand via nft-expr-nat when explicit snat/dnat rules are used.
-  AUTOLOAD:=$(call AutoProbe,$(filter-out nft_nat,$(notdir $(NFT_NAT-m))))
+  # nft_nat and nft_masq load on demand via nft-expr-nat / nft-expr-masq when rules use them.
+  AUTOLOAD:=$(call AutoProbe,$(filter-out nft_nat nft_masq,$(notdir $(NFT_NAT-m))))
   KCONFIG:=$(KCONFIG_NFT_NAT)
 endef
 
@@ -1431,7 +1431,7 @@ define KernelPackage/nft-tproxy
   TITLE:=Netfilter nf_tables tproxy support
   DEPENDS:=+kmod-nft-core +kmod-nf-tproxy +kmod-nf-conntrack
   FILES:=$(foreach mod,$(NFT_TPROXY-m),$(LINUX_DIR)/net/$(mod).ko)
-  AUTOLOAD:=$(call AutoProbe,$(notdir $(NFT_TPROXY-m)))
+  # Loaded on demand via nft-expr-tproxy alias when TPROXY rules are installed.
   KCONFIG:=$(KCONFIG_NFT_TPROXY)
 endef
 

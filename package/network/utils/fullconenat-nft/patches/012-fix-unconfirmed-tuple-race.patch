@@ -1,0 +1,71 @@
+Subject: [PATCH] fullcone: do not evict freshly-created unconfirmed tuples during SMP race
+
+On SMP routers (e.g. dual-core IPQ5018), a packet on CPU0 can allocate a
+fullcone UDP mapping and release fullconenat_lock before reaching
+__nf_conntrack_confirm(). If CPU1 enters check_mapping() / check_mapping6()
+in that microsecond window, nf_conntrack_find_get() returns NULL because the
+new conntrack entry is not yet confirmed in nf_conntrack_hash, causing
+check_mapping() to prematurely delete the in-flight mapping and allow
+find_appropriate_port() to hand the same external port to another flow,
+which then drops at __nf_conntrack_confirm() (insert_failed/drop).
+
+Stamp each nat_mapping_original_tuple with jiffies at creation and skip
+eviction for 1*HZ so in-flight unconfirmed entries can confirm normally
+while genuinely dropped unconfirmed tuples are still reaped after 1s.
+
+--- a/src/nf_nat_fullcone.h
++++ b/src/nf_nat_fullcone.h
+@@ -63,6 +63,7 @@ enum nft_fullcone_attributes {
+ 
+ struct nat_mapping_original_tuple {
+ 	struct nf_conntrack_tuple tuple;
++	unsigned long created;
+ 
+ 	struct list_head node;
+ };
+--- a/src/nf_nat_fullcone.c
++++ b/src/nf_nat_fullcone.c
+@@ -20,6 +20,7 @@
+ #include <linux/atomic.h>
+ #include <linux/kernel.h>
+ #include <linux/jhash.h>
++#include <linux/jiffies.h>
+ 
+ #ifdef CONFIG_NF_CONNTRACK_CHAIN_EVENTS
+ #include <linux/notifier.h>
+@@ -528,6 +529,7 @@ static void add_original_tuple_to_mappin
+ 		return;
+ 	}
+ 	memcpy(&item->tuple, original_tuple, sizeof(struct nf_conntrack_tuple));
++	item->created = jiffies;
+ 	list_add(&item->node, &mapping->original_tuple_list);
+ 	(mapping->refer_count)++;
+ }
+@@ -541,6 +543,7 @@ static void add_original_tuple_to_mappin
+ 		return;
+ 	}
+ 	memcpy(&item->tuple, original_tuple, sizeof(struct nf_conntrack_tuple));
++	item->created = jiffies;
+ 	list_add(&item->node, &mapping->original_tuple_list);
+ 	(mapping->refer_count)++;
+ }
+@@ -698,6 +701,9 @@ static int check_mapping6(struct nat_map
+ 		tuple_hash = nf_conntrack_find_get(net, zone, &original_tuple_item->tuple);
+ 
+ 		if (tuple_hash == NULL) {
++			if (time_before(jiffies, original_tuple_item->created + HZ))
++				continue;
++
+ 			pr_debug
+ 			    ("check_mapping6(): tuple %s dying/unconfirmed. free this tuple.\n",
+ 			     fullcone_nf_ct_stringify_tuple6(&original_tuple_item->tuple));
+@@ -752,6 +758,9 @@ static int check_mapping(struct nat_mapp
+ 		tuple_hash = nf_conntrack_find_get(net, zone, &original_tuple_item->tuple);
+ 
+ 		if (tuple_hash == NULL) {
++			if (time_before(jiffies, original_tuple_item->created + HZ))
++				continue;
++
+ 			pr_debug
+ 			    ("check_mapping(): tuple %s dying/unconfirmed. free this tuple.\n",
+ 			     nf_ct_stringify_tuple(&original_tuple_item->tuple));

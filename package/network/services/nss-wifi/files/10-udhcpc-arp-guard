@@ -1,0 +1,71 @@
+#!/bin/sh
+# Event-driven RFC 5227 ARP conflict detection + RFC 2131 DHCPDECLINE hook.
+# Sourced by /lib/netifd/dhcp.script on DHCP events; zero background daemon.
+
+case "$1" in
+	bound|renew) ;;
+	*) return 0 ;;
+esac
+
+[ -n "$interface" ] && [ -n "$ip" ] && [ -n "$serverid" ] || return 0
+case "$interface" in ''|*[!a-zA-Z0-9_.-]*) return 0 ;; esac
+[ -x /usr/sbin/udhcpc-arp-guard ] || return 0
+
+arp_guard_enabled="$(uci -q get nss-wifi.main.dhcp_arp_guard 2>/dev/null)"
+[ "${arp_guard_enabled:-1}" = "1" ] || return 0
+
+arp_guard_state="/var/run/udhcpc-arp-guard.${interface}.state"
+arp_guard_pidfile="/var/run/udhcpc-${interface}.pid"
+arp_guard_now="$(awk '{ sub(/\..*/, "", $1); print $1 + 0 }' /proc/uptime 2>/dev/null)"
+[ -n "$arp_guard_now" ] || arp_guard_now=0
+
+arp_guard_win=0
+arp_guard_cnt=0
+if [ -r "$arp_guard_state" ]; then
+	read -r arp_guard_win arp_guard_cnt < "$arp_guard_state" 2>/dev/null || {
+		arp_guard_win=0
+		arp_guard_cnt=0
+	}
+fi
+case "$arp_guard_win" in ''|*[!0-9]*) arp_guard_win=0 ;; esac
+case "$arp_guard_cnt" in ''|*[!0-9]*) arp_guard_cnt=0 ;; esac
+
+if [ "$arp_guard_win" = 0 ] || [ $((arp_guard_now - arp_guard_win)) -ge 120 ] || [ "$arp_guard_now" -lt "$arp_guard_win" ]; then
+	arp_guard_win="$arp_guard_now"
+	arp_guard_cnt=0
+fi
+
+if [ "$arp_guard_cnt" -ge 3 ]; then
+	logger -t udhcpc-arp-guard "if=$interface ip=$ip conflict retry limit (3/120s) reached; keeping lease"
+	return 0
+fi
+
+arp_guard_mac="$(/usr/sbin/udhcpc-arp-guard probe "$interface" "$ip" 2>/dev/null)"
+arp_guard_rc=$?
+if [ "$arp_guard_rc" -ne 10 ]; then
+	[ "$arp_guard_rc" -eq 0 ] && rm -f "$arp_guard_state"
+	return 0
+fi
+
+arp_guard_cnt=$((arp_guard_cnt + 1))
+printf '%s %s\n' "$arp_guard_win" "$arp_guard_cnt" > "${arp_guard_state}.tmp.$$" &&
+	mv -f "${arp_guard_state}.tmp.$$" "$arp_guard_state"
+
+logger -t udhcpc-arp-guard "if=$interface ip=$ip conflict with $arp_guard_mac (server=$serverid retry=$arp_guard_cnt/3); sending DHCPDECLINE"
+/usr/sbin/udhcpc-arp-guard decline "$interface" "$ip" "$serverid" "$arp_guard_pidfile" 2>/dev/null ||
+	logger -t udhcpc-arp-guard "if=$interface ip=$ip DHCPDECLINE send failed"
+
+# Trigger udhcpc renew->NAK->discover after dhcp.script returns, without touching Wi-Fi.
+if [ -r "$arp_guard_pidfile" ]; then
+	arp_guard_pid="$(cat "$arp_guard_pidfile" 2>/dev/null)"
+	case "$arp_guard_pid" in
+		''|*[!0-9]*) ;;
+		*)
+			if [ -r "/proc/$arp_guard_pid/comm" ] && [ "$(cat "/proc/$arp_guard_pid/comm" 2>/dev/null)" = "udhcpc" ]; then
+				( sleep 1; kill -USR1 "$arp_guard_pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+			fi
+			;;
+	esac
+fi
+
+return 0
